@@ -504,3 +504,30 @@ When we tested NexusIQ live with a real 8-page PDF (`MINATL_Leave_Policy_1_.pdf`
     > **A:** Because when an LLM honestly says *"The Employee Leave Policy does not cover billing"*, the entity *"Employee Leave Policy"* exists in the PDF, producing high token overlap. Combining claim verification with refusal-intent detection ensures honest "not found" answers cleanly abstain and hide irrelevant citations.
 33. **Q: How do you stop repeating PDF headers and footers (company address, CIN, page numbers) from polluting your RAG chunks?**
     > **A:** During extraction, we inspect the top and bottom margins across all pages of a multi-page PDF. Any short line appearing on ≥60% of pages is classified as boilerplate and stripped prior to chunking and embedding.
+
+
+### 8.7 Modern Gemini APIs: Interactions API, Decisions API & Token Telemetry (`feat/gemini-interactions-and-decisions`)
+- **Interactions API (`POST /v1/interactions`, `store=False`)**:
+  - Upgraded `GeminiLLM` from legacy `:generateContent` to Google's modern **Interactions API** (`/v1/interactions`), passing `"store": False` so tenant prompts are never retained on Google's servers, and reading `steps[*]` where `type == "model_output"`.
+  - Automatically falls back to `:generateContent` if a specific discovered model is not yet enabled on `/v1/interactions`, and automatically fails over across active models on `404`, `429`, or `5xx` overload spikes.
+- **Decisions API (`POST /v1beta/decisions`, `gemini-decision-2`)**:
+  - Integrated Google's zero-output-token **Decisions API** directly into `crag_verifier`. Instead of asking a chat LLM to generate verbose JSON, `gemini-decision-2` evaluates a `noul` (yes/no) grounding question over `(Sources + Question + Candidate Answer)` and returns a calibrated probability `P(grounded) ∈ [0, 1]` with **0 output tokens**.
+  - If `P(grounded) < 0.45`, CRAG triggers **Calibrated Abstention** automatically; otherwise the score is surfaced inside **`Show how AI found this`** (`Decisions API: gemini-decision-2 · 96%`).
+- **Token Usage Telemetry & `count_tokens()` (`:countTokens`)**:
+  - Captures `total_input_tokens`, `total_output_tokens`, and `total_tokens` on every turn and displays them in the dark telemetry trace (`Tokens: 482 in / 74 out`).
+- **Interview Q&A #34:**
+  > **Q:** *Why use the Gemini Decisions API (`gemini-decision-2`) instead of asking a normal chat LLM "Is this answer grounded? Reply JSON"?*
+  > **A:** Asking a generative chat model to self-grade costs output tokens, adds latency, and produces poorly calibrated confidence scores. The Decisions API returns a **calibrated probability (`noul` in `[0, 1]`) with zero output tokens** in a single pass, making CRAG verification faster, cheaper, and mathematically calibrated.
+
+
+### 8.8 Generative UI (GenUI): PDF-to-Chart, Markdown Tables, Export & Voice Q&A
+- **PDF-to-Chart (`_extract_chart_from_document_chunks`)**:
+  - Previously, `build_chart_spec()` only ran on SQL/Spreadsheet queries. Now, whenever a user asks for a chart/graph/breakdown on **PDF documents**, NexusIQ runs a structured JSON extraction pass over the retrieved PDF chunks and feeds the grounded rows directly into Recharts (`SqlInspectorTable` + `DynamicChart`), unlocking **Chart + Data Table + CSV Download** for unstructured PDFs!
+- **Markdown Comparison Tables & One-Click Actions**:
+  - `renderSimpleMarkdown()` renders pipe Markdown tables (`| Col A | Col B |`) cleanly in chat.
+  - Every AI answer now includes **Copy Answer**, **Download CSV** (for tables/charts), and **Smart Follow-Up Chips** (`Ask next:`) to guide users naturally.
+- **Voice-to-Text Mic (`SpeechRecognition`)**:
+  - Wired the composer microphone button to the browser's Web Speech API so users can speak questions hands-free with live transcript preview.
+- **Interview Q&A #35:**
+  > **Q:** *What is Generative UI (GenUI), and how did you implement it in NexusIQ?*
+  > **A:** Generative UI means the AI doesn't just return plain text — it emits structured, typed UI specs (`chart_spec`, tables, approval cards, visual citation modals) that the frontend renders as interactive components. In NexusIQ, both SQL queries AND unstructured PDFs can emit a declarative `chart_spec` (`type`, `xKey`, `yKeys`, `data`) that renders an interactive Recharts chart with CSV export.

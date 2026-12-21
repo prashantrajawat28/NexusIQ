@@ -57,7 +57,9 @@ export default function ReasoningTrace({
                 Engine:{' '}
                 <strong className={telemetry.usedLiveLlm ? 'text-[#34D399]' : 'text-[#FBBF24]'}>
                   {telemetry.usedLiveLlm
-                    ? `${telemetry.llmProvider} (${telemetry.llmModel})`
+                    ? `${telemetry.llmProvider} (${telemetry.llmModel}${
+                        telemetry.llmApiSurface ? ` · ${telemetry.llmApiSurface}` : ''
+                      })`
                     : 'Offline Fallback'}
                 </strong>
               </span>
@@ -69,6 +71,23 @@ export default function ReasoningTrace({
                     : 'No'}
                 </strong>
               </span>
+              {telemetry.tokenUsage && telemetry.tokenUsage.total_tokens > 0 && (
+                <span className="text-[#94A3B8]">
+                  Tokens:{' '}
+                  <strong className="text-[#E2E8F0]">
+                    {telemetry.tokenUsage.input_tokens || 0} in / {telemetry.tokenUsage.output_tokens || 0} out
+                  </strong>
+                </span>
+              )}
+              {telemetry.decisionVerdict && telemetry.decisionVerdict.grounded_prob != null && (
+                <span className="text-[#94A3B8]">
+                  Decisions API:{' '}
+                  <strong className="text-[#34D399]">
+                    {telemetry.decisionVerdict.model} ·{' '}
+                    {Math.round(telemetry.decisionVerdict.grounded_prob * 100)}%
+                  </strong>
+                </span>
+              )}
               {telemetry.fallbackReason && !telemetry.usedLiveLlm && (
                 <span className="text-[#FBBF24]">Reason: {telemetry.fallbackReason}</span>
               )}

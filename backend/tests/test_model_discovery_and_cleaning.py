@@ -5,10 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 
 from app.core.logging import sanitize_error
-from app.graph.multi_agent_graph import _deduplicate_citations, _select_highlight_excerpt
+from app.graph.multi_agent_graph import (
+    _deduplicate_citations,
+    _extract_chart_from_document_chunks,
+    _select_highlight_excerpt,
+)
 from app.services.chunker import split_text_with_overlap
 from app.services.crag_evaluator import evaluate_groundedness
-from app.services.llm import select_best_gemini_model
+from app.services.llm import extract_interaction_text, select_best_gemini_model
 from app.services.page_extractor import strip_repeating_headers_footers
 from app.services.page_highlighter import render_highlighted_page_png
 
@@ -149,5 +153,47 @@ def test_crag_abstains_when_llm_refuses_despite_topic_overlap() -> None:
     assert verdict["abstained"] is True
     assert verdict["grounded"] is False
     assert verdict["score"] == 0.0
+
+
+def test_extract_interaction_text_reads_model_output_steps() -> None:
+    payload = {
+        "id": "int_123",
+        "status": "completed",
+        "steps": [
+            {"type": "thought", "summary": [{"type": "text", "text": "thinking..."}]},
+            {
+                "type": "model_output",
+                "content": [
+                    {"type": "text", "text": "You can take up to **2 consecutive days**."},
+                ],
+            },
+        ],
+    }
+    assert extract_interaction_text(payload) == "You can take up to **2 consecutive days**."
+
+
+def test_pdf_to_chart_extracts_recharts_spec_from_json() -> None:
+    class _StubChartLLM:
+        is_live = True
+
+        def complete(self, **_kwargs: object) -> str:
+            return (
+                '[{"leave_type": "Casual Leave", "annual_days": 12}, '
+                '{"leave_type": "Sick Leave", "annual_days": 7}, '
+                '{"leave_type": "Earned Leave", "annual_days": 15}]'
+            )
+
+    spec = _extract_chart_from_document_chunks(
+        llm=_StubChartLLM(),
+        question="Show me all leave entitlements in chart form",
+        chunks=[{"text": "Casual Leave: 12 days. Sick Leave: 7 days. Earned Leave: 15 days."}],
+    )
+    assert spec is not None
+    assert spec["type"] == "bar"
+    assert spec["xKey"] == "leave_type"
+    assert spec["yKeys"] == ["annual_days"]
+    assert len(spec["data"]) == 3
+
+
 
 

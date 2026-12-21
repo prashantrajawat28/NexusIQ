@@ -1,31 +1,38 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { BarChart3, Table2, Code2, Download, CheckCircle2, Copy, Check } from 'lucide-react';
 import DynamicChart from './DynamicChart';
 
 export default function SqlInspectorTable({ sql, rows = [], chartSpec = null }) {
   const hasChart = Boolean(chartSpec && Array.isArray(chartSpec.data) && chartSpec.data.length > 0);
+  const effectiveRows = rows.length > 0 ? rows : hasChart ? chartSpec.data : [];
   const [activeTab, setActiveTab] = useState(hasChart ? 'chart' : 'table');
   const [copied, setCopied] = useState(false);
 
-  if (!sql && rows.length === 0 && !hasChart) return null;
+  useEffect(() => {
+    if (hasChart) {
+      setActiveTab('chart');
+    }
+  }, [hasChart]);
 
-  const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
+  if (!sql && effectiveRows.length === 0 && !hasChart) return null;
+
+  const columns = effectiveRows.length > 0 ? Object.keys(effectiveRows[0]) : [];
 
   const handleExportCsv = () => {
-    if (rows.length === 0) return;
+    if (effectiveRows.length === 0) return;
     const escapeCell = (val) => {
       const str = val == null ? '' : String(val);
       return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
     };
     const csv = [
       columns.join(','),
-      ...rows.map((r) => columns.map((c) => escapeCell(r[c])).join(',')),
+      ...effectiveRows.map((r) => columns.map((c) => escapeCell(r[c])).join(',')),
     ].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `nexusiq_query_export_${Date.now()}.csv`;
+    a.download = `nexusiq_data_export_${Date.now()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -71,30 +78,32 @@ export default function SqlInspectorTable({ sql, rows = [], chartSpec = null }) 
           >
             <Table2 className="h-3.5 w-3.5 text-[#475569]" />
             <span>Data Table</span>
-            <span className="font-mono text-[12px] text-[#64748B] nx-tabular">({rows.length})</span>
+            <span className="font-mono text-[12px] text-[#64748B] nx-tabular">({effectiveRows.length})</span>
           </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'sql'}
-            onClick={() => setActiveTab('sql')}
-            className={`inline-flex items-center gap-1.5 rounded-sm px-2.5 py-1.5 text-[13px] font-medium transition-colors ${
-              activeTab === 'sql'
-                ? 'bg-[#FFFFFF] text-[#0F172A] shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-[#E2E8F0]'
-                : 'text-[#475569] hover:text-[#0F172A]'
-            }`}
-          >
-            <Code2 className="h-3.5 w-3.5 text-[#475569]" />
-            <span>See Query &amp; Formula</span>
-          </button>
+          {sql && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'sql'}
+              onClick={() => setActiveTab('sql')}
+              className={`inline-flex items-center gap-1.5 rounded-sm px-2.5 py-1.5 text-[13px] font-medium transition-colors ${
+                activeTab === 'sql'
+                  ? 'bg-[#FFFFFF] text-[#0F172A] shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-[#E2E8F0]'
+                  : 'text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              <Code2 className="h-3.5 w-3.5 text-[#475569]" />
+              <span>See Query &amp; Formula</span>
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-0.5 text-[12px] font-medium text-[#059669]">
             <CheckCircle2 className="h-3.5 w-3.5" />
-            <span>Read-Only Safe Query</span>
+            <span>{sql ? 'Read-Only Safe Query' : 'Extracted from Document'}</span>
           </span>
-          {rows.length > 0 && (
+          {effectiveRows.length > 0 && (
             <button
               type="button"
               onClick={handleExportCsv}
@@ -113,7 +122,7 @@ export default function SqlInspectorTable({ sql, rows = [], chartSpec = null }) 
 
         {activeTab === 'table' && (
           <div className="overflow-x-auto">
-            {rows.length === 0 ? (
+            {effectiveRows.length === 0 ? (
               <div className="py-6 text-center text-[13px] text-[#64748B]">
                 Query executed with 0 returned rows.
               </div>
@@ -129,7 +138,7 @@ export default function SqlInspectorTable({ sql, rows = [], chartSpec = null }) 
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E2E8F0]">
-                  {rows.map((row, idx) => (
+                  {effectiveRows.map((row, idx) => (
                     <tr key={idx} className="hover:bg-[#F8FAFC]">
                       {columns.map((col) => {
                         const val = row[col];

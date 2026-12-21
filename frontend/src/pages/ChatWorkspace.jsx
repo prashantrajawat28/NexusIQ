@@ -10,8 +10,12 @@ import {
   FileText,
   Globe,
   Mic,
+  MicOff,
   Sparkles,
   AlertTriangle,
+  Copy,
+  Check,
+  ArrowUpRight,
 } from 'lucide-react';
 import {
   streamChat,
@@ -71,6 +75,49 @@ function renderSimpleMarkdown(text) {
       .split('\n')
       .map((l) => l.trim())
       .filter(Boolean);
+
+    // Pipe Markdown table rendering (| Header 1 | Header 2 |)
+    if (
+      lines.length >= 2 &&
+      lines[0].includes('|') &&
+      /^\|?[\s:-]+\|[\s|:-]+$/.test(lines[1])
+    ) {
+      const parseRow = (rowStr) =>
+        rowStr
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map((cell) => cell.trim());
+      const headers = parseRow(lines[0]);
+      const bodyRows = lines.slice(2).map(parseRow);
+      return (
+        <div key={bIdx} className="mb-3 overflow-x-auto rounded-md border border-[#E2E8F0] last:mb-0">
+          <table className="w-full border-collapse text-left text-[13px]">
+            <thead>
+              <tr className="border-b border-[#E2E8F0] bg-[#F1F5F9] text-[12px] font-semibold text-[#475569]">
+                {headers.map((h, hIdx) => (
+                  <th key={hIdx} className="px-3 py-2">
+                    {renderInline(h)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E2E8F0] bg-[#FFFFFF]">
+              {bodyRows.map((row, rIdx) => (
+                <tr key={rIdx} className="hover:bg-[#F8FAFC]">
+                  {headers.map((_, cIdx) => (
+                    <td key={cIdx} className="px-3 py-2 text-[#0F172A]">
+                      {renderInline(row[cIdx] || '')}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
+
     const isList = lines.length > 0 && lines.every((l) => /^[-•*]\s+/.test(l));
     if (isList) {
       return (
@@ -114,8 +161,11 @@ export default function ChatWorkspace({ user, onNavigate }) {
   const [memories, setMemories] = useState([]);
   const [activeCitation, setActiveCitation] = useState(null);
   const [attachStatus, setAttachStatus] = useState(null);
+  const [copiedMsgId, setCopiedMsgId] = useState(null);
+  const [listening, setListening] = useState(false);
   const bottomRef = useRef(null);
   const fileInputRef = useRef(null);
+  const recognitionRef = useRef(null);
 
   useEffect(() => {
     listMemories().then((res) => setMemories(res.items || []));
@@ -128,6 +178,51 @@ export default function ChatWorkspace({ user, onNavigate }) {
   const handleDeleteMemory = async (id) => {
     await deleteMemory(id);
     setMemories((prev) => prev.filter((m) => m.id !== id));
+  };
+
+  const handleCopyAnswer = (msgId, content) => {
+    if (!content) return;
+    navigator.clipboard?.writeText(content);
+    setCopiedMsgId(msgId);
+    setTimeout(() => setCopiedMsgId(null), 1600);
+  };
+
+  const handleToggleVoice = () => {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setAttachStatus('Voice input requires Chrome or Edge browser.');
+      setTimeout(() => setAttachStatus(null), 3000);
+      return;
+    }
+    if (listening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setListening(false);
+      return;
+    }
+    const rec = new SpeechRec();
+    rec.lang = 'en-US';
+    rec.interimResults = true;
+    rec.onstart = () => {
+      setListening(true);
+      setAttachStatus('Listening... speak your question now.');
+    };
+    rec.onresult = (event) => {
+      const transcript = Array.from(event.results)
+        .map((r) => r[0].transcript)
+        .join('');
+      setInput(transcript);
+    };
+    rec.onerror = () => {
+      setListening(false);
+      setAttachStatus('Microphone access denied or unavailable.');
+      setTimeout(() => setAttachStatus(null), 3000);
+    };
+    rec.onend = () => {
+      setListening(false);
+      setAttachStatus(null);
+    };
+    recognitionRef.current = rec;
+    rec.start();
   };
 
   const handleQuickAttach = async (e) => {
@@ -176,10 +271,14 @@ export default function ChatWorkspace({ user, onNavigate }) {
         ttftMs: null,
         llmProvider: null,
         llmModel: null,
+        llmApiSurface: null,
+        tokenUsage: null,
+        decisionVerdict: null,
         usedLiveLlm: null,
         ragUsed: false,
         ragChunkCount: 0,
         fallbackReason: null,
+        followUps: [],
       },
     ]);
 
@@ -252,11 +351,15 @@ export default function ChatWorkspace({ user, onNavigate }) {
               ttftMs: payload.ttft_ms || 410,
               llmProvider: payload.llm_provider || null,
               llmModel: payload.llm_model || null,
+              llmApiSurface: payload.llm_api_surface || null,
+              tokenUsage: payload.token_usage || null,
+              decisionVerdict: payload.decision_verdict || null,
               usedLiveLlm:
                 typeof payload.used_live_llm === 'boolean' ? payload.used_live_llm : null,
               ragUsed: Boolean(payload.rag_used),
               ragChunkCount: Number(payload.rag_chunk_count || 0),
               fallbackReason: payload.fallback_reason || null,
+              followUps: Array.isArray(payload.follow_ups) ? payload.follow_ups : [],
             }));
           }
         },
@@ -380,11 +483,33 @@ export default function ChatWorkspace({ user, onNavigate }) {
                           </span>
                         )}
                       </div>
-                      {msg.ttftMs && (
-                        <span className="font-mono text-[12px] text-[#64748B] nx-tabular">
-                          {(msg.ttftMs / 1000).toFixed(2)}s
-                        </span>
-                      )}
+                      <div className="flex items-center gap-2">
+                        {!msg.isStreaming && msg.content && !msg.abstained && (
+                          <button
+                            type="button"
+                            onClick={() => handleCopyAnswer(msg.id, msg.content)}
+                            title="Copy answer"
+                            className="inline-flex items-center gap-1 rounded-sm border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[12px] text-[#475569] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+                          >
+                            {copiedMsgId === msg.id ? (
+                              <>
+                                <Check className="h-3 w-3 text-[#059669]" />
+                                <span className="text-[#059669]">Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                        {msg.ttftMs && (
+                          <span className="font-mono text-[12px] text-[#64748B] nx-tabular">
+                            {(msg.ttftMs / 1000).toFixed(2)}s
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     {/* Fallback Notice Banner (if live API failed) */}
@@ -449,12 +574,34 @@ export default function ChatWorkspace({ user, onNavigate }) {
                       telemetry={{
                         llmProvider: msg.llmProvider,
                         llmModel: msg.llmModel,
+                        llmApiSurface: msg.llmApiSurface,
+                        tokenUsage: msg.tokenUsage,
+                        decisionVerdict: msg.decisionVerdict,
                         usedLiveLlm: msg.usedLiveLlm,
                         ragUsed: msg.ragUsed,
                         ragChunkCount: msg.ragChunkCount,
                         fallbackReason: msg.fallbackReason,
                       }}
                     />
+
+                    {/* Smart Follow-Up Chips */}
+                    {!msg.isStreaming && Array.isArray(msg.followUps) && msg.followUps.length > 0 && (
+                      <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[#E2E8F0] pt-3">
+                        <span className="text-[12px] font-medium text-[#64748B]">Ask next:</span>
+                        {msg.followUps.map((qText, fIdx) => (
+                          <button
+                            key={fIdx}
+                            type="button"
+                            disabled={streaming}
+                            onClick={() => handleSend(qText)}
+                            className="inline-flex items-center gap-1 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 text-[12px] text-[#475569] transition-colors hover:border-[#2563EB] hover:bg-[#FFFFFF] hover:text-[#1D4ED8]"
+                          >
+                            <span>{qText}</span>
+                            <ArrowUpRight className="h-3 w-3" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </article>
                 );
               })}
@@ -515,11 +662,19 @@ export default function ChatWorkspace({ user, onNavigate }) {
                 />
                 <button
                   type="button"
-                  title="WebRTC Voice (Whisper STT)"
-                  onClick={() => setAttachStatus('Voice WebRTC ready when microphone permission is granted.')}
-                  className="nx-btn-secondary h-10 w-10 px-0"
+                  title={listening ? 'Stop voice input' : 'Speak your question'}
+                  onClick={handleToggleVoice}
+                  className={`h-10 w-10 px-0 ${
+                    listening
+                      ? 'inline-flex items-center justify-center rounded-sm border border-[#DC2626] bg-[#FEE2E2] text-[#DC2626]'
+                      : 'nx-btn-secondary'
+                  }`}
                 >
-                  <Mic className="h-4 w-4 text-[#475569]" />
+                  {listening ? (
+                    <MicOff className="h-4 w-4 animate-pulse" />
+                  ) : (
+                    <Mic className="h-4 w-4 text-[#475569]" />
+                  )}
                 </button>
                 <button
                   type="submit"
