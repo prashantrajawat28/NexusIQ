@@ -622,6 +622,14 @@ export async function deleteSourceAlias(aliasId) {
   return apiRequest(`/sources/aliases/${aliasId}`, { method: 'DELETE' });
 }
 
+export async function deleteSource(sourceId) {
+  if (demoMode) {
+    DEMO_STORE.sources = DEMO_STORE.sources.filter((s) => s.source_id !== sourceId);
+    return { deleted: true };
+  }
+  return apiRequest(`/sources/${sourceId}`, { method: 'DELETE' });
+}
+
 // ---------------------------------------------------------------------------
 // Personal Episodic Memories API (GET / DELETE /memories)
 // ---------------------------------------------------------------------------
