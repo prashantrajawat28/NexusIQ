@@ -5,13 +5,20 @@ export const ROLE_RANK = {
   super_admin: 4,
 };
 
+export const ROLE_LABELS = {
+  viewer: 'Viewer',
+  member: 'Team Member',
+  admin: 'Admin',
+  super_admin: 'Workspace Owner',
+};
+
 export const NAV_ITEMS = [
-  { id: 'chat', label: 'Agentic Chat', minRole: 'viewer', section: 'Workspace' },
-  { id: 'documents', label: 'Document Library', minRole: 'member', section: 'Workspace' },
-  { id: 'sources', label: 'Data Sources & Glossary', minRole: 'member', section: 'Workspace' },
-  { id: 'widget', label: 'Widget Studio', minRole: 'admin', section: 'Distribution' },
-  { id: 'evaluations', label: 'Reconciliation & Evals', minRole: 'admin', section: 'Observability' },
-  { id: 'governance', label: 'Governance & Audit', minRole: 'admin', section: 'Administration' },
+  { id: 'chat', label: 'Ask AI', minRole: 'viewer', section: 'Main' },
+  { id: 'documents', label: 'Documents', minRole: 'member', section: 'Main' },
+  { id: 'sources', label: 'Spreadsheets & Data', minRole: 'member', section: 'Main' },
+  { id: 'widget', label: 'Website Chat Widget', minRole: 'admin', section: 'Share' },
+  { id: 'evaluations', label: 'Accuracy Checks', minRole: 'admin', section: 'Admin' },
+  { id: 'governance', label: 'Team & Security', minRole: 'admin', section: 'Admin' },
 ];
 
 export function hasRole(user, minRole) {

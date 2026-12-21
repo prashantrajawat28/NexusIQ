@@ -159,10 +159,10 @@ export default function DocumentLibrary() {
           <section className="nx-card overflow-hidden">
             <div className="flex items-center justify-between border-b border-[#E2E8F0] px-4 py-3">
               <h2 className="font-display text-[15px] font-semibold text-[#0F172A]">
-                Indexed Document Registry
+                Uploaded Documents
               </h2>
-              <span className="font-mono text-[12px] text-[#64748B]">
-                Tenant-Scoped Metadata Filter Enforced
+              <span className="text-[12px] text-[#64748B]">
+                Private to your company workspace
               </span>
             </div>
 
@@ -220,7 +220,7 @@ export default function DocumentLibrary() {
                             className="nx-btn-secondary h-8 whitespace-nowrap px-2.5 text-[12px]"
                           >
                             <Layers className="h-3.5 w-3.5 text-[#2563EB]" />
-                            <span>Inspect Chunks</span>
+                            <span>View Sections</span>
                           </button>
                           <button
                             type="button"

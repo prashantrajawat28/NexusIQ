@@ -3,7 +3,7 @@ import { Lock, ArrowRight, ShieldCheck, Layers, AlertCircle } from 'lucide-react
 import { login, loginDemo } from '../api';
 
 export default function LoginPage({ onAuthenticated }) {
-  const [email, setEmail] = useState('admin@acme-enterprise.io');
+  const [email, setEmail] = useState('admin@nexusiq.local');
   const [password, setPassword] = useState('');
   const [demoRole, setDemoRole] = useState('super_admin');
   const [loading, setLoading] = useState(false);
@@ -47,26 +47,26 @@ export default function LoginPage({ onAuthenticated }) {
               </span>
             </div>
             <h1 className="mt-8 font-display text-[24px] font-semibold leading-[32px] tracking-[-0.02em] text-[#F8FAFC]">
-              Auditable Multi-Agent RAG &amp; Federated SQL
+              Ask questions across all your company files and data
             </h1>
             <p className="mt-3 text-[14px] leading-[22px] text-[#94A3B8]">
-              Zero-trust tenant isolation, 3-Step Clause-Level CRAG verification, and Shadow DOM
-              white-label distribution in one viewport-locked console.
+              Upload PDFs, contracts, or Excel sheets and get instant answers with exact page
+              citations and automatic charts—kept completely private to your team.
             </p>
           </div>
 
-          <div className="mt-8 divide-y divide-[#1E293B] border-t border-[#1E293B] pt-4 font-mono text-[12px]">
+          <div className="mt-8 divide-y divide-[#1E293B] border-t border-[#1E293B] pt-4 text-[13px]">
             <div className="flex items-center justify-between py-2">
-              <span className="text-[#94A3B8]">Auth Protocol</span>
-              <span className="text-[#34D399]">Argon2id + JWT</span>
+              <span className="text-[#94A3B8]">Documents</span>
+              <span className="text-[#34D399]">Exact page citations</span>
             </div>
             <div className="flex items-center justify-between py-2">
-              <span className="text-[#94A3B8]">SQL Guardrail</span>
-              <span className="text-[#38BDF8]">sqlglot 5-Gate AST</span>
+              <span className="text-[#94A3B8]">Spreadsheets</span>
+              <span className="text-[#38BDF8]">Read-only math &amp; charts</span>
             </div>
             <div className="flex items-center justify-between py-2">
-              <span className="text-[#94A3B8]">Memory Policy</span>
-              <span className="text-[#F8FAFC]">Temporal VMG</span>
+              <span className="text-[#94A3B8]">Privacy</span>
+              <span className="text-[#F8FAFC]">Private company workspace</span>
             </div>
           </div>
         </div>
@@ -75,14 +75,10 @@ export default function LoginPage({ onAuthenticated }) {
         <div className="p-8 md:col-span-7">
           <div className="mb-6">
             <h2 className="font-display text-[20px] font-semibold tracking-[-0.015em] text-[#0F172A]">
-              Sign in to Workspace
+              Sign in to NexusIQ
             </h2>
             <p className="mt-1 text-[13px] text-[#64748B]">
-              Connect to your live NexusIQ FastAPI control plane (
-              <code className="rounded bg-[#F1F5F9] px-1 py-0.5 font-mono text-[12px] text-[#0F172A]">
-                127.0.0.1:8088
-              </code>
-              ).
+              Use your team account to access your private workspace.
             </p>
           </div>
 
@@ -148,8 +144,8 @@ export default function LoginPage({ onAuthenticated }) {
                   </h3>
                 </div>
                 <p className="mt-1 text-[13px] text-[#475569]">
-                  Inspect all 6 screens, live simulated SSE multi-hop traces, 3-Step CRAG abstention,
-                  and the Shadow DOM widget without starting PostgreSQL.
+                  Explore sample documents, charts, page citations, and the website chat widget
+                  instantly—no login required.
                 </p>
               </div>
             </div>

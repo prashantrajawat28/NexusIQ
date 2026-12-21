@@ -85,14 +85,14 @@ export default function SqlInspectorTable({ sql, rows = [], chartSpec = null }) 
             }`}
           >
             <Code2 className="h-3.5 w-3.5 text-[#475569]" />
-            <span>Verified SQL</span>
+            <span>See Query &amp; Formula</span>
           </button>
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-0.5 font-mono text-[12px] text-[#059669]">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-0.5 text-[12px] font-medium text-[#059669]">
             <CheckCircle2 className="h-3.5 w-3.5" />
-            <span>sqlglot AST Verified</span>
+            <span>Read-Only Safe Query</span>
           </span>
           {rows.length > 0 && (
             <button

@@ -1,5 +1,5 @@
 # NexusIQ Development Stack (Sprint 1: PostgreSQL Control Plane)
-# If you are running native PostgreSQL 18 locally on port 5432, you do not need
+# If you are running native PostgreSQL 18 locally on port 5433, you do not need
 # to run Docker — point backend/.env DATABASE_URL directly to your local instance.
 
 services:
@@ -12,7 +12,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       POSTGRES_DB: ${POSTGRES_DB:-nexusiq}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "${POSTGRES_PORT:-5433}:5432"
     volumes:
       - nexusiq_pg_data:/var/lib/postgresql/data
     healthcheck:

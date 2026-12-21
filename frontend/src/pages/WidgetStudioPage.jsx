@@ -79,11 +79,11 @@ export default function WidgetStudioPage({ user }) {
       <header className="flex min-h-[56px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#FFFFFF] px-6 py-2.5">
         <div className="flex flex-wrap items-center gap-2.5">
           <h1 className="font-display text-[17px] font-semibold tracking-[-0.015em] text-[#0F172A]">
-            Widget Studio &amp; Workplace Channels
+            Website Chat Widget &amp; Channels
           </h1>
-          <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[#10B981]/30 bg-[#10B981]/10 px-2.5 py-0.5 font-mono text-[12px] text-[#059669]">
+          <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[#10B981]/30 bg-[#10B981]/10 px-2.5 py-0.5 text-[12px] font-medium text-[#059669]">
             <ShieldCheck className="h-3.5 w-3.5" />
-            <span>VMG: allow_memory_write=false</span>
+            <span>Privacy Lock: Visitor chats stay isolated</span>
           </span>
         </div>
 
@@ -124,15 +124,8 @@ export default function WidgetStudioPage({ user }) {
                   White-Label Branding
                 </h2>
                 <p className="mt-1 text-[13px] text-[#64748B]">
-                  Live changes update{' '}
-                  <code className="rounded bg-[#F1F5F9] px-1 py-0.5 font-mono text-[12px] text-[#0F172A]">
-                    companies.config
-                  </code>{' '}
-                  (
-                  <code className="rounded bg-[#F1F5F9] px-1 py-0.5 font-mono text-[12px] text-[#0F172A]">
-                    TenantWidgetConfig
-                  </code>
-                  ) with zero redeployment.
+                  Customize how your chat widget looks and behaves—updates go live on your website
+                  immediately with no code changes.
                 </p>
               </div>
 

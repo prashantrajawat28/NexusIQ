@@ -51,7 +51,7 @@ class Settings(BaseSettings):
     )
 
     # --- Control Plane Database & Local Storage ---
-    database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/nexusiq"
+    database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5433/nexusiq"
     db_schema: str = "app_meta"
     db_echo: bool = False
     data_dir: str = "data"

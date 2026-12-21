@@ -22,8 +22,8 @@ export default function ReasoningTrace({ steps = [], isStreaming = false, liveSt
             <ChevronRight className="h-4 w-4 text-[#94A3B8]" />
           )}
           <Terminal className="h-3.5 w-3.5 text-[#38BDF8]" />
-          <span className="font-mono text-[12px] font-medium text-[#F8FAFC]">
-            {expanded ? 'Hide Thinking Trace' : 'Show Thinking Trace'}
+          <span className="text-[12px] font-medium text-[#F8FAFC]">
+            {expanded ? 'Hide how AI found this' : 'Show how AI found this'}
           </span>
           <span className="rounded-full bg-[#1E293B] px-2 py-0.5 font-mono text-[12px] text-[#94A3B8] nx-tabular">
             {steps.length} {steps.length === 1 ? 'step' : 'steps'}

@@ -25,9 +25,9 @@ import ApprovalCard from '../components/ApprovalCard';
 import CitationPageModal from '../components/CitationPageModal';
 
 const SUGGESTED_PROMPTS = [
-  'Find the late-delivery penalty rate in the vendor SLA PDF, then calculate Q3 penalties from ERP SQL',
-  'Create a Jira bug ticket for the Q3 EMEA billing discrepancy',
-  'What is our verified 2029 Mars subsidiary revenue projection? (Test Calibrated Abstention)',
+  'Find the late-delivery fee in our vendor contract and calculate Q3 penalties',
+  'Draft a bug ticket for the Q3 billing discrepancy',
+  'What is our 2029 Mars revenue forecast? (Test "Not Found" safety)',
 ];
 
 function renderSimpleMarkdown(text) {
@@ -68,8 +68,8 @@ export default function ChatWorkspace({ user, onNavigate }) {
       id: 'welcome_1',
       role: 'assistant',
       content:
-        'Connected to NexusIQ multi-agent orchestrator. Ask a question across your indexed PDFs, federated DuckDB spreadsheets, production read-only SQL tables, or declared MCP tools.',
-      routeLabel: 'READY',
+        'Hi! Ask anything about your uploaded PDFs, contracts, or spreadsheets. I will verify every answer against your files, cite exact page numbers, and create charts automatically.',
+      routeLabel: 'Ready',
       cragScore: 1.0,
       reasoningSteps: [],
       citations: [],
@@ -236,13 +236,13 @@ export default function ChatWorkspace({ user, onNavigate }) {
       <header className="flex h-14 shrink-0 items-center justify-between border-b border-[#E2E8F0] bg-[#FFFFFF] px-6">
         <div className="flex items-center gap-3">
           <h1 className="font-display text-[18px] font-semibold tracking-[-0.015em] text-[#0F172A]">
-            Agentic Chat Workspace
+            Ask AI
           </h1>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-0.5 font-mono text-[12px] text-[#059669]">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-0.5 text-[12px] font-medium text-[#059669]">
             <CheckCircle2 className="h-3.5 w-3.5" />
-            <span>3-Step CRAG Active</span>
+            <span>Fact-Check Active</span>
           </span>
-          <span className="hidden items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-0.5 font-mono text-[12px] text-[#475569] sm:inline-flex">
+          <span className="hidden items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-0.5 text-[12px] text-[#475569] sm:inline-flex">
             <Globe className="h-3.5 w-3.5 text-[#64748B]" />
             <span>Auto-Language</span>
           </span>
@@ -254,7 +254,7 @@ export default function ChatWorkspace({ user, onNavigate }) {
           className="nx-btn-secondary"
         >
           <Brain className="h-4 w-4 text-[#2563EB]" />
-          <span>Personal Memory</span>
+          <span>Saved Preferences</span>
           <span className="rounded-full bg-[#F1F5F9] px-2 py-0.5 font-mono text-[12px] text-[#0F172A] nx-tabular">
             {memories.length}
           </span>
@@ -289,27 +289,33 @@ export default function ChatWorkspace({ user, onNavigate }) {
                         <span className="font-mono text-[12px] font-semibold text-[#0F172A]">
                           NexusIQ
                         </span>
-                        {msg.routeLabel && (
-                          <span className="rounded-full border border-[#E2E8F0] bg-[#F1F5F9] px-2.5 py-0.5 font-mono text-[12px] font-medium text-[#0F172A]">
-                            Route: {msg.routeLabel}
+                        {msg.routeLabel && msg.routeLabel !== 'Ready' && (
+                          <span className="rounded-full border border-[#E2E8F0] bg-[#F1F5F9] px-2.5 py-0.5 text-[12px] font-medium text-[#0F172A]">
+                            {msg.routeLabel.includes('BOTH')
+                              ? 'Checked Docs + Data'
+                              : msg.routeLabel.includes('DOC')
+                              ? 'Checked Documents'
+                              : msg.routeLabel.includes('DATA')
+                              ? 'Checked Spreadsheets'
+                              : msg.routeLabel}
                           </span>
                         )}
                         {msg.isStreaming && msg.liveStage && (
-                          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#0EA5E9]/30 bg-[#0EA5E9]/10 px-2.5 py-0.5 font-mono text-[12px] text-[#0284C7]">
+                          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#0EA5E9]/30 bg-[#0EA5E9]/10 px-2.5 py-0.5 text-[12px] text-[#0284C7]">
                             <Loader2 className="h-3 w-3 animate-spin" />
                             <span>{msg.liveStage.detail}</span>
                           </span>
                         )}
                         {!msg.isStreaming && msg.cragScore != null && !msg.abstained && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-[#10B981]/10 px-2.5 py-0.5 font-mono text-[12px] text-[#059669] nx-tabular">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#10B981]/10 px-2.5 py-0.5 text-[12px] font-medium text-[#059669] nx-tabular">
                             <CheckCircle2 className="h-3.5 w-3.5" />
-                            <span>CRAG {(msg.cragScore * 100).toFixed(0)}%</span>
+                            <span>Verified · {(msg.cragScore * 100).toFixed(0)}%</span>
                           </span>
                         )}
                       </div>
                       {msg.ttftMs && (
                         <span className="font-mono text-[12px] text-[#64748B] nx-tabular">
-                          TTFT {msg.ttftMs} ms
+                          {(msg.ttftMs / 1000).toFixed(2)}s
                         </span>
                       )}
                     </div>
