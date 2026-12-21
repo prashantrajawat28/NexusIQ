@@ -41,14 +41,18 @@ export default function DynamicChart({ spec }) {
           </span>
         </div>
       )}
-      <div className="h-64 w-full">
+      <div className="h-72 w-full">
         <ResponsiveContainer width="100%" height="100%">
           {isLine ? (
-            <LineChart data={spec.data} margin={{ top: 8, right: 16, left: 4, bottom: 8 }}>
+            <LineChart data={spec.data} margin={{ top: 8, right: 16, left: 4, bottom: 24 }}>
               <CartesianGrid stroke="#E2E8F0" strokeDasharray="3 3" vertical={false} />
               <XAxis
                 dataKey={xKey}
-                tick={{ fill: '#475569', fontSize: 12, fontFamily: 'Inter' }}
+                interval={0}
+                angle={spec.data.length > 4 ? -18 : 0}
+                textAnchor={spec.data.length > 4 ? 'end' : 'middle'}
+                height={spec.data.length > 4 ? 56 : 30}
+                tick={{ fill: '#475569', fontSize: 11, fontFamily: 'Inter' }}
                 axisLine={{ stroke: '#CBD5E1' }}
                 tickLine={false}
               />
@@ -81,11 +85,15 @@ export default function DynamicChart({ spec }) {
               ))}
             </LineChart>
           ) : (
-            <BarChart data={spec.data} margin={{ top: 8, right: 16, left: 4, bottom: 8 }}>
+            <BarChart data={spec.data} margin={{ top: 8, right: 16, left: 4, bottom: 24 }}>
               <CartesianGrid stroke="#E2E8F0" strokeDasharray="3 3" vertical={false} />
               <XAxis
                 dataKey={xKey}
-                tick={{ fill: '#475569', fontSize: 12, fontFamily: 'Inter' }}
+                interval={0}
+                angle={spec.data.length > 4 ? -18 : 0}
+                textAnchor={spec.data.length > 4 ? 'end' : 'middle'}
+                height={spec.data.length > 4 ? 56 : 30}
+                tick={{ fill: '#475569', fontSize: 11, fontFamily: 'Inter' }}
                 axisLine={{ stroke: '#CBD5E1' }}
                 tickLine={false}
               />

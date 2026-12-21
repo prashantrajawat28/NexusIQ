@@ -9,11 +9,14 @@
 
 const API_BASE = '/api';
 
-let accessToken = null;
+let accessToken = typeof window !== 'undefined' ? window.__NEXUSIQ_ACCESS_TOKEN__ || null : null;
 let demoMode = false;
 
 export function setAccessToken(token) {
   accessToken = token;
+  if (typeof window !== 'undefined') {
+    window.__NEXUSIQ_ACCESS_TOKEN__ = token;
+  }
 }
 
 export function getAccessToken() {
@@ -578,7 +581,7 @@ export async function connectSqlSource(payload) {
     DEMO_STORE.sources = [item, ...DEMO_STORE.sources];
     return item;
   }
-  return apiRequest('/sources/sql', { method: 'POST', body: payload });
+  return apiRequest('/sources/database', { method: 'POST', body: payload });
 }
 
 export async function uploadSpreadsheetSource(file) {
@@ -599,7 +602,7 @@ export async function uploadSpreadsheetSource(file) {
   }
   const form = new FormData();
   form.append('file', file);
-  return apiRequest('/sources/tabular', { method: 'POST', body: form, isFormData: true });
+  return apiRequest('/sources/spreadsheet', { method: 'POST', body: form, isFormData: true });
 }
 
 export async function createSourceAlias(payload) {
@@ -914,7 +917,7 @@ LIMIT 10;`,
   });
 }
 
-export async function streamChat({ question, sessionId, onEvent, signal }) {
+export async function streamChat({ question, sessionId, onEvent, signal, retryOn401 = true }) {
   if (demoMode) {
     return runDemoChatStream(question, { onEvent });
   }
@@ -934,6 +937,13 @@ export async function streamChat({ question, sessionId, onEvent, signal }) {
     body: JSON.stringify({ message: question, question, session_id: sessionId || undefined }),
     signal,
   });
+
+  if (res.status === 401 && retryOn401) {
+    const refreshed = await silentRefresh();
+    if (refreshed && refreshed.access_token) {
+      return streamChat({ question, sessionId, onEvent, signal, retryOn401: false });
+    }
+  }
 
   if (!res.ok) {
     let detail = `Stream error (${res.status})`;

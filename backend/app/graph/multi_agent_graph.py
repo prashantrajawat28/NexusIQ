@@ -17,6 +17,7 @@ Implements the Sprint 4 `StateGraph(NexusChatState)` pipeline from
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -35,7 +36,7 @@ from app.services.chart_generator import build_chart_spec
 from app.services.crag_evaluator import ABSTENTION_MESSAGE, evaluate_groundedness
 from app.services.duckdb_executor import execute_with_self_heal
 from app.services.embeddings import get_embedder
-from app.services.llm import get_llm_client
+from app.services.llm import GeminiLLM, get_llm_client
 from app.services.memory_store import (
     extract_memory_candidate,
     get_active_memories,
@@ -119,6 +120,9 @@ class NexusChatState(TypedDict, total=False):
     agents_used: list[str]
     llm_provider: str
     llm_model: str
+    llm_api_surface: str
+    token_usage: dict[str, int]
+    decision_verdict: dict[str, Any] | None
     used_live_llm: bool
     rag_used: bool
     rag_chunk_count: int
@@ -210,6 +214,10 @@ _MULTIHOP_HINTS = (
 )
 
 _RECONCILE_HINTS = ("reconcile", "discrepancy", "discrepancies", "mismatch", "mismatches", "compare against")
+_CHART_INTENT_RE = re.compile(
+    r"\b(chart|graph|plot|bar\s*chart|pie\s*chart|line\s*chart|visuali[sz]e|chart\s+form|in\s+a\s+chart|breakdown)\b",
+    re.IGNORECASE,
+)
 
 _PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
 _DAYS_RE = re.compile(r"(\d+)\s*(?:calendar\s+|business\s+)?days?\b", re.IGNORECASE)
@@ -507,6 +515,104 @@ def _deduplicate_citations(citations: list[dict[str, Any]]) -> list[dict[str, An
             if curr_score > prev_score:
                 seen[key] = dict(cit)
     return [seen[k] for k in order]
+
+
+def _extract_chart_from_document_chunks(
+    *,
+    llm: Any,
+    question: str,
+    chunks: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """When the user asks for a chart on PDF documents, extract grounded JSON rows -> Recharts spec."""
+    if not llm.is_live or not chunks or not _CHART_INTENT_RE.search(question):
+        return None
+
+    context_text = "\n\n".join(str(c.get("text", "")) for c in chunks[:6])
+    try:
+        raw = llm.complete(
+            system_prompt=(
+                "You extract structured numeric data from company document excerpts for charting.\n"
+                "Return ONLY a valid JSON array of objects (no markdown fences, no prose).\n"
+                "Rules:\n"
+                "1. Every object must have 1 short string label key (e.g. 'leave_type' or 'category') "
+                "and 1-2 numeric keys (integers or floats ONLY, e.g. 'annual_days').\n"
+                "2. Use ONLY numbers explicitly stated in the excerpts. Skip categories with no numeric value.\n"
+                "3. Return [] if the excerpts do not contain at least 2 numeric categories."
+            ),
+            user_prompt=f"Excerpts:\n{context_text}\n\nChart Request: {question}",
+            temperature=0.0,
+        )
+        cleaned = raw.strip()
+        if cleaned.startswith("```"):
+            cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+            cleaned = re.sub(r"\s*```$", "", cleaned)
+        parsed = json.loads(cleaned)
+        if not isinstance(parsed, list) or len(parsed) < 2:
+            return None
+
+        normalized_rows: list[dict[str, Any]] = []
+        for item in parsed[:15]:
+            if not isinstance(item, dict):
+                continue
+            row: dict[str, Any] = {}
+            for k, v in item.items():
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    row[str(k)] = v
+                elif isinstance(v, str):
+                    num_m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(?:days?|%|months?|years?)?\s*", v, re.IGNORECASE)
+                    if num_m:
+                        val_f = float(num_m.group(1))
+                        row[str(k)] = int(val_f) if val_f.is_integer() else val_f
+                    else:
+                        row[str(k)] = v.strip()
+            if len(row) >= 2:
+                normalized_rows.append(row)
+
+        if len(normalized_rows) < 2:
+            return None
+
+        columns = list(normalized_rows[0].keys())
+        spec = build_chart_spec(columns=columns, rows=normalized_rows)
+        if spec is not None:
+            spec["title"] = "Extracted from Document"
+            _LOGGER.info(
+                "PDF-to-Chart succeeded: type=%s rows=%d xKey=%s yKeys=%s",
+                spec["type"],
+                len(normalized_rows),
+                spec["xKey"],
+                spec["yKeys"],
+            )
+        return spec
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        _LOGGER.warning("PDF-to-Chart extraction skipped: %s", sanitize_error(exc))
+        return None
+
+
+def _build_follow_up_suggestions(state: NexusChatState) -> list[str]:
+    """Generate 3 helpful, plain-English next-question chips for the UI."""
+    if state.get("abstained"):
+        return []
+    route = state.get("initial_route", "conversation")
+    has_chart = state.get("chart_spec") is not None
+    if route == "documents":
+        if has_chart:
+            return [
+                "Compare all categories in a clean table",
+                "What are the main exceptions or approval rules?",
+                "Can unused days be carried forward?",
+            ]
+        return [
+            "Show these leave entitlements in a chart",
+            "Compare all categories side-by-side in a table",
+            "What are the main exceptions or conditions?",
+        ]
+    if route in {"database", "both"}:
+        return [
+            "Summarize the top 3 highest values",
+            "Break this down by category in a table",
+            "Check if any rows violate our uploaded policy",
+        ]
+    return []
 
 
 def _format_doc_summary(chunks: list[dict[str, Any]]) -> str:
@@ -816,6 +922,13 @@ def build_multi_agent_graph(
 
         if llm.is_live and chunks_dicts:
             context_text = "\n\n".join(c["text"] for c in chunks_dicts[:5])
+            chart_hint = (
+                "\n6. An interactive visual chart is automatically rendered by the UI alongside your answer. "
+                "NEVER say you cannot draw or generate a chart — instead give a crisp 1-sentence headline "
+                "summary and 2-4 concise bullet points highlighting the key numbers."
+                if _CHART_INTENT_RE.search(q)
+                else ""
+            )
             try:
                 summary = llm.complete(
                     system_prompt=(
@@ -830,6 +943,7 @@ def build_multi_agent_graph(
                         "5. If the excerpts do NOT directly answer the exact question (for example, the user asks about "
                         "'without approval' when the policy only mentions 'without a medical certificate'), state clearly "
                         "in sentence 1 what the policy does NOT specify, then briefly share the closest related rule."
+                        + chart_hint
                     ),
                     user_prompt=f"Document Excerpts:\n{context_text}\n\nUser Question: {q}",
                     temperature=0.0,
@@ -866,6 +980,8 @@ def build_multi_agent_graph(
         llm_meta = {
             "llm_provider": llm.provider_name if used_live_llm else "offline_fallback",
             "llm_model": llm.model_name if used_live_llm else "deterministic-local",
+            "llm_api_surface": llm.api_surface if used_live_llm else "offline",
+            "token_usage": dict(llm.last_usage) if used_live_llm else {},
             "used_live_llm": used_live_llm,
             "rag_used": bool(chunks_dicts),
             "rag_chunk_count": len(chunks_dicts),
@@ -879,15 +995,18 @@ def build_multi_agent_graph(
         _emit(state, "stage", {"stage": "searching_documents", "detail": "Searching uploaded documents (RAG)..."})
 
         chunks, citations, summary, llm_meta = _run_document_retrieval(state)
+        q = state.get("document_question") or state.get("anonymized_question") or state.get("question", "")
+        pdf_chart = _extract_chart_from_document_chunks(llm=llm, question=q, chunks=chunks)
         agents_used = list(state.get("agents_used") or [])
         if "documents" not in agents_used:
             agents_used.append("documents")
 
         unique_docs = len({c.get("doc_id") for c in chunks})
+        chart_note = " Generated interactive chart from document data." if pdf_chart else ""
         if llm_meta["used_live_llm"]:
             step_summary = (
                 f"RAG retrieved {len(chunks)} chunk(s) from {unique_docs} document(s); "
-                f"answer written by {llm_meta['llm_provider']} ({llm_meta['llm_model']})."
+                f"answer written by {llm_meta['llm_provider']} ({llm_meta['llm_model']}).{chart_note}"
             )
         elif chunks:
             reason_note = f" ({llm_meta['fallback_reason']})" if llm_meta.get("fallback_reason") else ""
@@ -903,9 +1022,9 @@ def build_multi_agent_graph(
             node="document_agent",
             summary=step_summary,
             started_at=t0,
-            metadata={"chunk_count": len(chunks), **llm_meta},
+            metadata={"chunk_count": len(chunks), "has_chart": pdf_chart is not None, **llm_meta},
         )
-        return {
+        out: dict[str, Any] = {
             "document_result": {"chunks": chunks, "summary": summary},
             "citations": citations,
             "answer": summary,
@@ -913,6 +1032,10 @@ def build_multi_agent_graph(
             **llm_meta,
             "reasoning_trace": trace,
         }
+        if pdf_chart is not None:
+            out["chart_spec"] = pdf_chart
+            out["database_rows"] = pdf_chart["data"]
+        return out
 
     # --- Helper for Database Execution ---
     def _run_database_execution(
@@ -1188,6 +1311,34 @@ def build_multi_agent_graph(
             sql_rows=rows,
         )
 
+        # Optional zero-output-token Gemini Decisions API check (`gemini-decision-2`)
+        decision_verdict: dict[str, Any] | None = None
+        if not verdict.get("abstained") and isinstance(llm, GeminiLLM) and (chunks or rows):
+            evidence_parts = [str(ch.get("text", "")) for ch in chunks[:5]]
+            if rows:
+                evidence_parts.append("Structured rows: " + str(rows[:10]))
+            candidate_for_decision = candidate
+            if state.get("chart_spec"):
+                candidate_for_decision = f"{candidate}\n\nExtracted Chart Data: {state['chart_spec'].get('data', [])}"
+            decision_verdict = llm.evaluate_groundedness_decision(
+                question=q,
+                candidate_answer=candidate_for_decision,
+                evidence_text="\n\n".join(evidence_parts),
+            )
+            if decision_verdict is not None:
+                prob = float(decision_verdict["grounded_prob"])
+                verdict["decision_verdict"] = decision_verdict
+                if prob < 0.45 and not (state.get("chart_spec") and float(verdict.get("score") or 0.0) >= 0.7):
+                    verdict["abstained"] = True
+                    verdict["grounded"] = False
+                    verdict["score"] = prob
+                    verdict["abstention_reason"] = (
+                        "I couldn't verify this answer against your uploaded files "
+                        f"(Decisions API groundedness: {prob:.0%})."
+                    )
+                else:
+                    verdict["score"] = round(max(float(verdict.get("score") or 0.0), prob), 4)
+
         abstained = bool(verdict.get("abstained", False))
         final_answer = ABSTENTION_MESSAGE if abstained else candidate
 
@@ -1204,19 +1355,29 @@ def build_multi_agent_graph(
             )
             updated_citations.append(c_copy)
 
+        dec_note = (
+            f" + Decisions API ({decision_verdict['model']}: {decision_verdict['grounded_prob']:.0%})"
+            if decision_verdict is not None
+            else ""
+        )
         trace = _append_reasoning(
             state,
             node="crag_verifier",
             summary=(
                 f"CRAG abstained ({verdict.get('abstention_reason')})"
                 if abstained
-                else f"CRAG groundedness verified (score={verdict.get('score')})."
+                else f"CRAG groundedness verified (score={verdict.get('score')}){dec_note}."
             ),
             started_at=t0,
-            metadata={"score": verdict.get("score"), "abstained": abstained},
+            metadata={
+                "score": verdict.get("score"),
+                "abstained": abstained,
+                "decision_verdict": decision_verdict,
+            },
         )
         return {
             "crag_verdict": verdict,
+            "decision_verdict": decision_verdict,
             "abstained": abstained,
             "answer": final_answer,
             "citations": [] if abstained else updated_citations,
@@ -1279,10 +1440,14 @@ def build_multi_agent_graph(
                 "hop_context": state.get("hop_context") or {},
                 "llm_provider": state.get("llm_provider", "offline_fallback"),
                 "llm_model": state.get("llm_model", "deterministic-local"),
+                "llm_api_surface": state.get("llm_api_surface", "offline"),
+                "token_usage": state.get("token_usage") or {},
+                "decision_verdict": state.get("decision_verdict"),
                 "used_live_llm": bool(state.get("used_live_llm", False)),
                 "rag_used": bool(state.get("rag_used", False)),
                 "rag_chunk_count": int(state.get("rag_chunk_count", 0)),
                 "fallback_reason": state.get("fallback_reason"),
+                "follow_ups": _build_follow_up_suggestions(state),
                 "ttft_ms": elapsed_ms,
             },
         )
