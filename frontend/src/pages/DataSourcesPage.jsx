@@ -50,7 +50,7 @@ export default function DataSourcesPage() {
     if (!sqlForm.name.trim()) return;
     await connectSqlSource(sqlForm);
     setSqlForm({ name: '', dialect: 'postgresql', connection_uri: '' });
-    setStatusBanner('Read-only SQL connector sealed in Fernet credential vault.');
+    setStatusBanner('Database connected safely (read-only & encrypted).');
     await load();
   };
 
@@ -58,7 +58,7 @@ export default function DataSourcesPage() {
     const file = e.target.files?.[0];
     if (!file) return;
     await uploadSpreadsheetSource(file);
-    setStatusBanner(`Cleaned ${file.name} and registered Parquet table in DuckDB.`);
+    setStatusBanner(`Uploaded ${file.name} — ready to query and chart in Ask AI.`);
     e.target.value = '';
     await load();
   };
@@ -86,14 +86,14 @@ export default function DataSourcesPage() {
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-[#E2E8F0] bg-[#FFFFFF] px-6">
-        <div className="flex items-center gap-3">
+      <header className="flex min-h-[56px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#FFFFFF] px-6 py-2.5">
+        <div className="flex flex-wrap items-center gap-3">
           <h1 className="font-display text-[18px] font-semibold tracking-[-0.015em] text-[#0F172A]">
-            Data Sources, Federated DuckDB &amp; Business Glossary
+            Spreadsheets &amp; Connected Data
           </h1>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-0.5 font-mono text-[12px] text-[#059669]">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-0.5 text-[12px] font-medium text-[#059669]">
             <Lock className="h-3.5 w-3.5" />
-            <span>Fernet AES-128 Vault</span>
+            <span>Encrypted &amp; Read-Only</span>
           </span>
         </div>
         <div>
@@ -110,7 +110,7 @@ export default function DataSourcesPage() {
             className="nx-btn-primary"
           >
             <FileSpreadsheet className="h-4 w-4" />
-            <span>Upload CSV / XLSX to DuckDB</span>
+            <span>Upload Excel or CSV</span>
           </button>
         </div>
       </header>
@@ -141,7 +141,7 @@ export default function DataSourcesPage() {
                 <div className="flex items-center gap-2">
                   <Database className="h-4 w-4 text-[#2563EB]" />
                   <h2 className="font-display text-[15px] font-semibold text-[#0F172A]">
-                    Read-Only SQL Databases
+                    Company Databases (Read-Only)
                   </h2>
                 </div>
                 <span className="font-mono text-[12px] text-[#64748B] nx-tabular">
@@ -154,7 +154,7 @@ export default function DataSourcesPage() {
                     <div>
                       <div className="font-medium text-[#0F172A]">{src.name}</div>
                       <div className="font-mono text-[12px] text-[#64748B]">
-                        {src.dialect} · Fernet hint: <span className="text-[#0F172A]">{src.credential_hint}</span>
+                        {src.dialect} · Masked key: <span className="text-[#0F172A]">{src.credential_hint}</span>
                       </div>
                     </div>
                     <span className="inline-flex items-center gap-1 rounded-full bg-[#10B981]/10 px-2.5 py-0.5 font-mono text-[12px] text-[#059669]">
