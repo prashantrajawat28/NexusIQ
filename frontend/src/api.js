@@ -581,7 +581,7 @@ export async function connectSqlSource(payload) {
     DEMO_STORE.sources = [item, ...DEMO_STORE.sources];
     return item;
   }
-  return apiRequest('/sources/sql', { method: 'POST', body: payload });
+  return apiRequest('/sources/database', { method: 'POST', body: payload });
 }
 
 export async function uploadSpreadsheetSource(file) {
@@ -602,7 +602,7 @@ export async function uploadSpreadsheetSource(file) {
   }
   const form = new FormData();
   form.append('file', file);
-  return apiRequest('/sources/tabular', { method: 'POST', body: form, isFormData: true });
+  return apiRequest('/sources/spreadsheet', { method: 'POST', body: form, isFormData: true });
 }
 
 export async function createSourceAlias(payload) {

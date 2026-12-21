@@ -1,7 +1,7 @@
 # UI/UX & Figma Design System Specification: NexusIQ
 ## Screen Architecture, Design Tokens & Component Blueprint
 
-> **Version:** `2.1.0` — Canonical visual tokens are governed by root [DESIGN.md](../DESIGN.md) (`v2.0` Architectural Slate & Dark Telemetry) and functional flows align with [PRD_NEXTGEN_CHATBOT.md](./PRD_NEXTGEN_CHATBOT.md) and [SYSTEM_DESIGN_NEXUSIQ.md](./SYSTEM_DESIGN_NEXUSIQ.md).
+> **Version:** `2.2.0` — Canonical visual tokens are governed by root [DESIGN.md](../DESIGN.md) (`v2.0` Architectural Slate & Dark Telemetry) with Stitch plain-English UX copy, unified tabbed GenUI bar, and visual PDF citation highlighting.
 
 ---
 
@@ -52,13 +52,14 @@
 - **Layout Regions**:
   1. **Top Status Header**: Active tenant badge, 3-Step CRAG Faithfulness pill, Auto-Language badge, and **Personal Memory Drawer** trigger (`GET/DELETE /memories` — hidden on `external_widget`).
   2. **Assistant Turn Card**:
-     - **Route & Verification Strip**: `Route: BOTH (PARALLEL)` or `BOTH (MULTI-HOP)`, `sqlglot AST Verified`, `3-Step CRAG` status, `TTFT` tabular latency, and `[Hide/Show Thinking Trace]` toggle.
-     - **Collapsible Dark-Telemetry Reasoning Trace Drawer (`#0F172A`)**: `1px divide-y` step rows (`PII Guard` → `Temporal Memory` → `Contextual Hybrid RRF + Reranker` → `Sequential Hop / Self-Healing SQL` → `3-Step CRAG Gate` → `MCP Gate`) with per-step `tabular-nums` ms latency and static emerald `check_circle` on completed steps (spinners strictly limited to live in-flight steps).
-     - **Markdown Prose + Clause-Verified Inline Citation Chips**: Clicking `[Source 1: filename.pdf • p.14]` opens the **Visual Page Preview Modal** highlighting the exact OCR/layout span (`span_verified: true`).
-     - **Calibrated Abstention Callout (`AbstentionCallout.jsx`, V2+ P0)**: When `done.abstained === true`, renders an amber-bordered architectural slate notice (*"Insufficient verified evidence in your connected sources"*) displaying `abstention_reason` and suggested source actions instead of unverified prose.
-     - **Generative UI Analytics Card**: 3-tab switcher (`Bar/Line Chart` | `Data Table` | `Verified SQL` in `#0F172A` terminal surface) powered by `chart_spec` SSE events.
+     - **Route, Engine & Verification Strip**: Plain-English knowledge path pill (`RAG · 6 chunks`, `Checked Spreadsheets`, `RAG + SQL`), live AI Engine pill (`Gemini · gemini-3.1-flash-lite` or amber `Offline Fallback` notice with exact failure reason), `Verified · 100%` badge, one-click **`Copy`** button, and `tabular-nums` latency.
+     - **Collapsible Dark-Telemetry Reasoning Trace Drawer (`#0F172A`, `Show how AI found this`)**: Top telemetry strip showing `Engine` (`provider · model · api_surface`), `RAG` chunk count, `Tokens` (`in / out`), and `Decisions API` calibrated score (`gemini-decision-2 · 98%`), followed by `1px divide-y` step rows.
+     - **Markdown Prose + Styled Tables + Deduplicated Highlighted Citation Chips**: Clicking `[filename.pdf · Page 3]` fetches `/api/documents/page-image/{id}?highlight=...` with Bearer auth (`Blob URL`) and opens the **Visual Page Preview Modal** displaying the matched passage quote strip and translucent yellow PyMuPDF highlight boxes directly over the proof sentences on the PDF page.
+     - **Calibrated Abstention Callout (`AbstentionCallout.jsx`)**: When `done.abstained === true`, renders an amber-bordered plain-English notice (*"Not found in your uploaded files"* · `Fact-Check Protection`) with **Upload a Document** and **Connect a Spreadsheet** actions.
+     - **Unified Generative UI Response Bar (`SqlInspectorTable.jsx`)**: When a response includes a chart (from SQL OR **PDF-to-Chart**) or tabular data, renders one clean tabbed bar switching between **`Answer`**, **`Chart`** (Recharts bar/line with angled labels so none are hidden), **`Data Table (N)`** + **`CSV`** export, **`Summary`** (KPI cards: Categories/Total, Highest, Lowest), and **`See Query & Formula`** (when SQL ran).
+     - **Smart Follow-Up Chips (`Ask next:`)**: 3 clickable contextual follow-up questions below completed answers.
      - **HITL Approval Card**: Amber-accented (`#D97706`) action card showing exact MCP tool & parameters with `[Approve & Execute]`, `[Edit Parameters]`, and `[Reject Action]` buttons.
-  3. **Bottom Composer**: `+ File` quick attach, `40px` text input, `Voice` WebRTC icon button, and `Send`.
+  3. **Bottom Composer**: `+ File` quick attach, `40px` text input, `40x40` **Web Speech Voice-to-Text Mic** button (pulsing red when listening), and `Send`.
 
 ### Screen 2: Hybrid Document Library, Async Ingestion & Chunk Audit
 - **Purpose**: Manage unstructured knowledge bases, monitor background worker progress, and audit contextual chunks.

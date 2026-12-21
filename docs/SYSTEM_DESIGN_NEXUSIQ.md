@@ -1,7 +1,7 @@
 # System Design Specification: NexusIQ
 ## End-to-End Architecture for a Next-Gen Multi-Agent Enterprise RAG & SQL Platform
 
-> **Version:** `2.1.0` — Aligned with [PRD_NEXTGEN_CHATBOT.md](./PRD_NEXTGEN_CHATBOT.md) and [V2_UPDATES_AND_COMPETITIVE_ROADMAP.md](./V2_UPDATES_AND_COMPETITIVE_ROADMAP.md). Default runtime target: **Cloud / Hybrid API Profile** (Docker Postgres + ChromaDB/DuckDB + OpenAI/Gemini/Groq via `.env`), with 1-switch offline Ollama fallback.
+> **Version:** `2.2.0` — Aligned with [PRD_NEXTGEN_CHATBOT.md](./PRD_NEXTGEN_CHATBOT.md) and [STUDY_NOTES_AND_INTERVIEW_GUIDE.md](./STUDY_NOTES_AND_INTERVIEW_GUIDE.md). Default runtime target: **Cloud / Hybrid API Profile** (PostgreSQL on port `5433` + ChromaDB/DuckDB + Gemini **Interactions API** & **Decisions API** with dynamic model discovery + OpenAI/Groq via `.env`), with 1-switch offline Ollama fallback.
 
 ---
 
@@ -22,8 +22,8 @@
 3. **Zero-Blocking Asynchronous I/O**:
    - Chat responses stream over **Server-Sent Events (SSE)** with granular stage, reasoning, token, SQL, citation, chart, approval, and abstention payloads.
    - Heavy layout parsing, OCR, contextual header enrichment, embedding generation, and periodic episodic memory reflection run out-of-band in a Postgres-backed job worker (`SELECT ... FOR UPDATE SKIP LOCKED`) with worker heartbeats.
-4. **Compute & Model Agnosticism (Cloud/Hybrid Default + Offline Toggle)**:
-   - Every LLM, embedding model, reranker, and OCR engine sits behind a provider adapter configured via `.env`. By default, NexusIQ runs the **Cloud / Hybrid API Profile** (local Docker Postgres + ChromaDB/DuckDB paired with OpenAI / Gemini / Groq APIs and Gemini Vision OCR, guarded by Presidio PII scrubbing) and switches cleanly to a **100% free offline stack** (Ollama + `sentence-transformers` + `bge-reranker` + Tesseract) or an enterprise GPU cluster without code changes.
+4. **Compute & Model Agnosticism + Resilient Routing (v2.2)**:
+   - Every LLM, embedding model, reranker, and OCR engine sits behind a provider adapter configured via `.env`. For Google Gemini, `llm.py` uses the modern **Interactions API (`POST /v1/interactions`, `store=False`)** with dynamic model discovery (`GET /v1beta/models`, 1h TTL cache), automatic `404`/`429`/`5xx` failover across active models, zero-output-token **Decisions API (`gemini-decision-2`)** grounding verification, and exact token-usage telemetry. All requests carry `X-Request-ID` structured logs with secret-safe error sanitization, while Vite's dev proxy enforces `cookiePathRewrite: { '/auth': '/api/auth' }` for seamless Zero-Trust `httpOnly` refresh rotation.
 
 ### 1.1 Explicit Architectural Non-Goals & Trade-Offs (V2.1)
 - **Skip Heavy GraphRAG-First Pipelines**: Entity relationships and aggregations already live natively in DuckDB and read-only ERP SQL tables; maintaining a full LLM-extracted knowledge graph adds indexing cost, latency, and drift that is outperformed by Contextual Hybrid BM25 + `bge-m3` + `bge-reranker-large` for unstructured text.
