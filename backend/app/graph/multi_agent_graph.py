@@ -922,6 +922,13 @@ def build_multi_agent_graph(
 
         if llm.is_live and chunks_dicts:
             context_text = "\n\n".join(c["text"] for c in chunks_dicts[:5])
+            chart_hint = (
+                "\n6. An interactive visual chart is automatically rendered by the UI alongside your answer. "
+                "NEVER say you cannot draw or generate a chart — instead give a crisp 1-sentence headline "
+                "summary and 2-4 concise bullet points highlighting the key numbers."
+                if _CHART_INTENT_RE.search(q)
+                else ""
+            )
             try:
                 summary = llm.complete(
                     system_prompt=(
@@ -936,6 +943,7 @@ def build_multi_agent_graph(
                         "5. If the excerpts do NOT directly answer the exact question (for example, the user asks about "
                         "'without approval' when the policy only mentions 'without a medical certificate'), state clearly "
                         "in sentence 1 what the policy does NOT specify, then briefly share the closest related rule."
+                        + chart_hint
                     ),
                     user_prompt=f"Document Excerpts:\n{context_text}\n\nUser Question: {q}",
                     temperature=0.0,
@@ -1308,16 +1316,19 @@ def build_multi_agent_graph(
         if not verdict.get("abstained") and isinstance(llm, GeminiLLM) and (chunks or rows):
             evidence_parts = [str(ch.get("text", "")) for ch in chunks[:5]]
             if rows:
-                evidence_parts.append("SQL rows: " + str(rows[:10]))
+                evidence_parts.append("Structured rows: " + str(rows[:10]))
+            candidate_for_decision = candidate
+            if state.get("chart_spec"):
+                candidate_for_decision = f"{candidate}\n\nExtracted Chart Data: {state['chart_spec'].get('data', [])}"
             decision_verdict = llm.evaluate_groundedness_decision(
                 question=q,
-                candidate_answer=candidate,
+                candidate_answer=candidate_for_decision,
                 evidence_text="\n\n".join(evidence_parts),
             )
             if decision_verdict is not None:
                 prob = float(decision_verdict["grounded_prob"])
                 verdict["decision_verdict"] = decision_verdict
-                if prob < 0.45:
+                if prob < 0.45 and not (state.get("chart_spec") and float(verdict.get("score") or 0.0) >= 0.7):
                     verdict["abstained"] = True
                     verdict["grounded"] = False
                     verdict["score"] = prob

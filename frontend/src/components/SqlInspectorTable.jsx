@@ -1,11 +1,27 @@
 import React, { useEffect, useState } from 'react';
-import { BarChart3, Table2, Code2, Download, CheckCircle2, Copy, Check } from 'lucide-react';
+import {
+  BarChart3,
+  Table2,
+  Code2,
+  Download,
+  CheckCircle2,
+  Copy,
+  Check,
+  FileText,
+  Sparkles,
+} from 'lucide-react';
 import DynamicChart from './DynamicChart';
 
-export default function SqlInspectorTable({ sql, rows = [], chartSpec = null }) {
+export default function SqlInspectorTable({
+  sql,
+  rows = [],
+  chartSpec = null,
+  summaryNode = null,
+}) {
   const hasChart = Boolean(chartSpec && Array.isArray(chartSpec.data) && chartSpec.data.length > 0);
   const effectiveRows = rows.length > 0 ? rows : hasChart ? chartSpec.data : [];
-  const [activeTab, setActiveTab] = useState(hasChart ? 'chart' : 'table');
+  const hasSummary = Boolean(summaryNode);
+  const [activeTab, setActiveTab] = useState(hasChart ? 'chart' : hasSummary ? 'answer' : 'table');
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -17,6 +33,22 @@ export default function SqlInspectorTable({ sql, rows = [], chartSpec = null }) 
   if (!sql && effectiveRows.length === 0 && !hasChart) return null;
 
   const columns = effectiveRows.length > 0 ? Object.keys(effectiveRows[0]) : [];
+
+  // Build quick numeric highlight stats for the Summary tab
+  const numericKey =
+    chartSpec?.yKeys?.[0] ||
+    columns.find((c) => effectiveRows.every((r) => typeof r[c] === 'number'));
+  const labelKey = chartSpec?.xKey || columns.find((c) => c !== numericKey);
+  const numericValues = numericKey
+    ? effectiveRows.map((r) => ({ label: r[labelKey], val: Number(r[numericKey]) })).filter((x) => !Number.isNaN(x.val))
+    : [];
+  const totalSum = numericValues.reduce((acc, x) => acc + x.val, 0);
+  const highest = numericValues.length
+    ? numericValues.reduce((a, b) => (b.val > a.val ? b : a))
+    : null;
+  const lowest = numericValues.length
+    ? numericValues.reduce((a, b) => (b.val < a.val ? b : a))
+    : null;
 
   const handleExportCsv = () => {
     if (effectiveRows.length === 0) return;
@@ -48,7 +80,23 @@ export default function SqlInspectorTable({ sql, rows = [], chartSpec = null }) 
     <div className="mt-4 overflow-hidden rounded-md border border-[#E2E8F0] bg-[#FFFFFF]">
       {/* Tab Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2">
-        <div className="flex items-center gap-1" role="tablist">
+        <div className="flex flex-wrap items-center gap-1" role="tablist">
+          {hasSummary && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'answer'}
+              onClick={() => setActiveTab('answer')}
+              className={`inline-flex items-center gap-1.5 rounded-sm px-2.5 py-1.5 text-[13px] font-medium transition-colors ${
+                activeTab === 'answer'
+                  ? 'bg-[#FFFFFF] text-[#0F172A] shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-[#E2E8F0]'
+                  : 'text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              <FileText className="h-3.5 w-3.5 text-[#2563EB]" />
+              <span>Answer</span>
+            </button>
+          )}
           {hasChart && (
             <button
               type="button"
@@ -80,6 +128,22 @@ export default function SqlInspectorTable({ sql, rows = [], chartSpec = null }) 
             <span>Data Table</span>
             <span className="font-mono text-[12px] text-[#64748B] nx-tabular">({effectiveRows.length})</span>
           </button>
+          {numericValues.length > 0 && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'summary'}
+              onClick={() => setActiveTab('summary')}
+              className={`inline-flex items-center gap-1.5 rounded-sm px-2.5 py-1.5 text-[13px] font-medium transition-colors ${
+                activeTab === 'summary'
+                  ? 'bg-[#FFFFFF] text-[#0F172A] shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-[#E2E8F0]'
+                  : 'text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[#059669]" />
+              <span>Summary</span>
+            </button>
+          )}
           {sql && (
             <button
               type="button"
@@ -118,7 +182,48 @@ export default function SqlInspectorTable({ sql, rows = [], chartSpec = null }) 
 
       {/* Tab Panel */}
       <div className="p-4">
+        {activeTab === 'answer' && hasSummary && <div>{summaryNode}</div>}
+
         {activeTab === 'chart' && hasChart && <DynamicChart spec={chartSpec} />}
+
+        {activeTab === 'summary' && numericValues.length > 0 && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                <div className="text-[12px] font-medium text-[#64748B]">Categories</div>
+                <div className="mt-1 font-mono text-[20px] font-semibold text-[#0F172A] nx-tabular">
+                  {numericValues.length}
+                </div>
+                <div className="mt-0.5 text-[12px] text-[#64748B]">
+                  Total ({numericKey}): <strong className="text-[#0F172A]">{totalSum.toLocaleString()}</strong>
+                </div>
+              </div>
+              {highest && (
+                <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                  <div className="text-[12px] font-medium text-[#64748B]">Highest</div>
+                  <div className="mt-1 font-mono text-[20px] font-semibold text-[#059669] nx-tabular">
+                    {highest.val.toLocaleString()}
+                  </div>
+                  <div className="mt-0.5 truncate text-[12px] text-[#475569]">{highest.label}</div>
+                </div>
+              )}
+              {lowest && (
+                <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                  <div className="text-[12px] font-medium text-[#64748B]">Lowest</div>
+                  <div className="mt-1 font-mono text-[20px] font-semibold text-[#2563EB] nx-tabular">
+                    {lowest.val.toLocaleString()}
+                  </div>
+                  <div className="mt-0.5 truncate text-[12px] text-[#475569]">{lowest.label}</div>
+                </div>
+              )}
+            </div>
+            {hasSummary && (
+              <div className="rounded-md border border-[#E2E8F0] bg-[#FFFFFF] p-3.5">
+                {summaryNode}
+              </div>
+            )}
+          </div>
+        )}
 
         {activeTab === 'table' && (
           <div className="overflow-x-auto">

@@ -522,9 +522,16 @@ export default function ChatWorkspace({ user, onNavigate }) {
                       </div>
                     )}
 
-                    {/* Prose or Calibrated Abstention */}
+                    {/* Prose or Unified Tabbed Answer/Chart/Table/Summary Card */}
                     {msg.abstained ? (
                       <AbstentionCallout reason={msg.abstentionReason} onNavigate={onNavigate} />
+                    ) : msg.chartSpec || msg.sql || (msg.rows && msg.rows.length > 0) ? (
+                      <SqlInspectorTable
+                        sql={msg.sql}
+                        rows={msg.rows}
+                        chartSpec={msg.chartSpec}
+                        summaryNode={renderSimpleMarkdown(msg.content)}
+                      />
                     ) : (
                       <div>{renderSimpleMarkdown(msg.content)}</div>
                     )}
@@ -550,13 +557,6 @@ export default function ChatWorkspace({ user, onNavigate }) {
                         ))}
                       </div>
                     )}
-
-                    {/* 3-Tab Generative UI Analytics Card */}
-                    <SqlInspectorTable
-                      sql={msg.sql}
-                      rows={msg.rows}
-                      chartSpec={msg.chartSpec}
-                    />
 
                     {/* HITL Approval Card */}
                     {msg.approvalRequest && (

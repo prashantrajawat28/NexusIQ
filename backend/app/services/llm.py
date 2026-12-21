@@ -510,17 +510,17 @@ class GeminiLLM:
             "is_grounded": {
                 "type": "noul",
                 "instructions": (
-                    "Does the Candidate Answer directly answer the User Question using ONLY facts "
-                    "supported by the Sources?"
+                    "Are the factual claims and numbers in the Candidate Answer supported by the Sources? "
+                    "Ignore UI formatting requests such as 'in chart form' or 'as a table' because charts "
+                    "are rendered separately by the frontend."
                 ),
                 "criteria": {
                     "true_description": (
-                        "The Candidate Answer answers the User Question accurately and every factual "
-                        "claim is directly supported by the Sources."
+                        "The facts, rules, and numbers in the Candidate Answer accurately match the Sources."
                     ),
                     "false_description": (
-                        "The Candidate Answer invents unsupported facts, contradicts the Sources, or "
-                        "states that the Sources do not contain the requested information."
+                        "The Candidate Answer invents facts or numbers not present in the Sources, contradicts "
+                        "the Sources, or states that the Sources do not contain the requested topic."
                     ),
                 },
             }
