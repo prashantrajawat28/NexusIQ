@@ -104,10 +104,10 @@ def test_select_highlight_excerpt_picks_answer_sentence() -> None:
 
 
 def test_render_highlighted_page_png_draws_highlights_on_pdf(tmp_path: Path) -> None:
-    import fitz
+    import pymupdf
 
     pdf_path = tmp_path / "leave.pdf"
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text(
         (72, 100),

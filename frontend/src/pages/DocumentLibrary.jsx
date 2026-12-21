@@ -8,8 +8,9 @@ import {
   CheckCircle2,
   Loader2,
   FileText,
+  RefreshCw,
 } from 'lucide-react';
-import { listDocuments, uploadDocument, deleteDocument } from '../api';
+import { listDocuments, uploadDocument, deleteDocument, reindexDocument } from '../api';
 import ChunkAuditDrawer from '../components/ChunkAuditDrawer';
 
 export default function DocumentLibrary() {
@@ -17,6 +18,7 @@ export default function DocumentLibrary() {
   const [jobs, setJobs] = useState([]);
   const [isPrivate, setIsPrivate] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [reindexingId, setReindexingId] = useState(null);
   const [auditDoc, setAuditDoc] = useState(null);
   const fileRef = useRef(null);
 
@@ -48,6 +50,19 @@ export default function DocumentLibrary() {
   const handleDelete = async (docId) => {
     await deleteDocument(docId);
     setDocuments((prev) => prev.filter((d) => d.doc_id !== docId));
+  };
+
+  const handleReindex = async (docId) => {
+    setReindexingId(docId);
+    try {
+      await reindexDocument(docId);
+      await loadData();
+      setTimeout(() => {
+        loadData();
+      }, 3000);
+    } finally {
+      setReindexingId(null);
+    }
   };
 
   return (
@@ -214,6 +229,20 @@ export default function DocumentLibrary() {
                       </td>
                       <td className="px-4 py-3 text-right">
                         <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleReindex(doc.doc_id)}
+                            disabled={reindexingId === doc.doc_id}
+                            title="Re-extract and clean document text"
+                            className="nx-btn-secondary h-8 whitespace-nowrap px-2.5 text-[12px]"
+                          >
+                            <RefreshCw
+                              className={`h-3.5 w-3.5 text-[#475569] ${
+                                reindexingId === doc.doc_id ? 'animate-spin' : ''
+                              }`}
+                            />
+                            <span>Reindex</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => setAuditDoc(doc)}

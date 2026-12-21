@@ -288,11 +288,12 @@ class GeminiLLM:
             _LOGGER.info("Gemini call succeeded using model '%s'.", chosen)
             return result
         except httpx.HTTPStatusError as exc:
-            # Step 2: On 404 (deprecated/retired) or 429 (quota/rate limit), refresh models & try next candidate
-            if exc.response.status_code not in {404, 429}:
+            # Step 2: On 404 (deprecated), 429 (rate limit), or 5xx (temporary high demand/overload),
+            # refresh models & automatically fail over to the next active Gemini model.
+            if exc.response.status_code not in {404, 429, 500, 502, 503, 504}:
                 raise
             _LOGGER.warning(
-                "Gemini model '%s' returned HTTP %d (%s); retrying with next active model.",
+                "Gemini model '%s' returned HTTP %d (%s); failing over to next active model.",
                 chosen,
                 exc.response.status_code,
                 sanitize_error(exc),
@@ -302,25 +303,39 @@ class GeminiLLM:
                 method="generateContent",
                 force_refresh=True,
             )
-            candidates = [m for m in refreshed if m != chosen]
-            if not candidates:
-                raise
-
-            fallback_model = select_best_gemini_model(
-                "",
-                candidates,
-                priority_order=_GEMINI_CHAT_PRIORITY,
-            )
-            self._model = fallback_model
-            self.model_name = fallback_model
-            result = self._call_model(
-                model_id=fallback_model,
-                system_prompt=system_prompt,
-                user_prompt=user_prompt,
-                temperature=temperature,
-            )
-            _LOGGER.info("Gemini retry succeeded using fallback model '%s'.", fallback_model)
-            return result
+            tried = {chosen}
+            last_exc: Exception = exc
+            for _attempt in range(2):
+                candidates = [m for m in refreshed if m not in tried]
+                if not candidates:
+                    break
+                fallback_model = select_best_gemini_model(
+                    "",
+                    candidates,
+                    priority_order=_GEMINI_CHAT_PRIORITY,
+                )
+                tried.add(fallback_model)
+                try:
+                    self._model = fallback_model
+                    self.model_name = fallback_model
+                    result = self._call_model(
+                        model_id=fallback_model,
+                        system_prompt=system_prompt,
+                        user_prompt=user_prompt,
+                        temperature=temperature,
+                    )
+                    _LOGGER.info("Gemini failover succeeded using model '%s'.", fallback_model)
+                    return result
+                except httpx.HTTPStatusError as retry_exc:
+                    last_exc = retry_exc
+                    if retry_exc.response.status_code not in {404, 429, 500, 502, 503, 504}:
+                        raise
+                    _LOGGER.warning(
+                        "Gemini failover model '%s' also returned HTTP %d; trying next candidate.",
+                        fallback_model,
+                        retry_exc.response.status_code,
+                    )
+            raise last_exc
 
 
 class OllamaLLM:

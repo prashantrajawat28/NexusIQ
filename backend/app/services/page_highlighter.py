@@ -76,19 +76,19 @@ def render_highlighted_page_png(
     if not pdf_path.is_file() or pdf_path.suffix.lower() != ".pdf":
         return None
 
-    import fitz  # PyMuPDF
+    import pymupdf
 
     phrases = _extract_search_phrases(highlight_text)
     if not phrases:
         return None
 
     try:
-        with fitz.open(pdf_path) as pdf:
+        with pymupdf.open(pdf_path) as pdf:
             if page_number < 1 or page_number > len(pdf):
                 return None
             page = pdf[page_number - 1]
 
-            all_rects: list[fitz.Rect] = []
+            all_rects: list[pymupdf.Rect] = []
             for phrase in phrases:
                 all_rects.extend(_search_rects_for_phrase(page, phrase))
 
@@ -100,7 +100,7 @@ def render_highlighted_page_png(
                 if key in seen_keys:
                     continue
                 seen_keys.add(key)
-                padded = fitz.Rect(rect.x0 - 2, rect.y0 - 1.5, rect.x1 + 2, rect.y1 + 1.5)
+                padded = pymupdf.Rect(rect.x0 - 2, rect.y0 - 1.5, rect.x1 + 2, rect.y1 + 1.5)
                 page.draw_rect(
                     padded,
                     color=(0.92, 0.65, 0.0),

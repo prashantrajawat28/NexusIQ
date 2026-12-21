@@ -124,13 +124,13 @@ def _extract_pdf(
     doc_id: str,
     settings: Settings,
 ) -> tuple[list[ExtractedPage], str]:
-    import fitz  # PyMuPDF
+    import pymupdf
 
     raw_records: list[tuple[int, str, str, str]] = []
     native_count = 0
     ocr_count = 0
 
-    with fitz.open(file_path) as pdf:
+    with pymupdf.open(file_path) as pdf:
         for idx, page in enumerate(pdf, start=1):
             native_text = (page.get_text("text") or "").strip()
 

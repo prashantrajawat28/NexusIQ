@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-import fitz  # PyMuPDF
+import pymupdf
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -27,7 +27,7 @@ def _bearer(client: TestClient, email: str, password: str = "StrongPass!123") ->
 
 def _make_sample_pdf_bytes() -> bytes:
     """Generate a real 2-page PDF in memory using PyMuPDF."""
-    doc = fitz.open()
+    doc = pymupdf.open()
     page1 = doc.new_page()
     page1.insert_text(
         (72, 72),

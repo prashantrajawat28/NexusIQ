@@ -442,9 +442,23 @@ export async function listDocuments() {
     return { items: DEMO_STORE.documents, jobs: DEMO_STORE.ingestionJobs };
   }
   try {
-    const res = await apiRequest('/documents');
-    const items = Array.isArray(res) ? res : res.items || [];
-    return { items, jobs: res.jobs || [] };
+    const [docsRes, jobsRes] = await Promise.allSettled([
+      apiRequest('/documents'),
+      apiRequest('/documents/jobs'),
+    ]);
+    const items =
+      docsRes.status === 'fulfilled'
+        ? Array.isArray(docsRes.value)
+          ? docsRes.value
+          : docsRes.value.items || []
+        : [];
+    const jobs =
+      jobsRes.status === 'fulfilled'
+        ? Array.isArray(jobsRes.value)
+          ? jobsRes.value
+          : jobsRes.value.items || []
+        : [];
+    return { items, jobs };
   } catch {
     return { items: [], jobs: [] };
   }
@@ -478,6 +492,13 @@ export async function deleteDocument(docId) {
     return { deleted: true };
   }
   return apiRequest(`/documents/${docId}`, { method: 'DELETE' });
+}
+
+export async function reindexDocument(docId) {
+  if (demoMode) {
+    return { job_id: `job_demo_${Date.now()}`, status: 'queued' };
+  }
+  return apiRequest(`/documents/${docId}/reindex`, { method: 'POST' });
 }
 
 export async function getDocumentChunks(docId) {
