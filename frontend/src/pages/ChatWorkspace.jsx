@@ -662,18 +662,19 @@ export default function ChatWorkspace({ user, onNavigate }) {
                 />
                 <button
                   type="button"
+                  aria-label={listening ? 'Stop voice input' : 'Speak your question'}
                   title={listening ? 'Stop voice input' : 'Speak your question'}
                   onClick={handleToggleVoice}
-                  className={`h-10 w-10 px-0 ${
+                  className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-sm border transition-colors ${
                     listening
-                      ? 'inline-flex items-center justify-center rounded-sm border border-[#DC2626] bg-[#FEE2E2] text-[#DC2626]'
-                      : 'nx-btn-secondary'
+                      ? 'border-[#DC2626] bg-[#FEE2E2] text-[#DC2626]'
+                      : 'border-[#CBD5E1] bg-[#FFFFFF] text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A]'
                   }`}
                 >
                   {listening ? (
-                    <MicOff className="h-4 w-4 animate-pulse" />
+                    <MicOff className="h-[18px] w-[18px] shrink-0 animate-pulse" />
                   ) : (
-                    <Mic className="h-4 w-4 text-[#475569]" />
+                    <Mic className="h-[18px] w-[18px] shrink-0" />
                   )}
                 </button>
                 <button
