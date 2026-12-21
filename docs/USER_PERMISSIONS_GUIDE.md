@@ -1,5 +1,8 @@
 # User Roles & Permissions Architecture Guide
 
+> [!NOTE]
+> **Legacy V1 Baseline Reference (MinaIQ Single-Tenant):** This guide documents the original 3-role (`admin`, `member`, `viewer`) single-deployment RBAC baseline inherited from MinaIQ. For the **NexusIQ `v2.1.0` Multi-Tenant RBAC** specification—adding `super_admin`, `external_widget` (`X-API-Key`), and Verifiable Memory Governance (VMG) write-blocks—see [PRD_NEXTGEN_CHATBOT.md](./PRD_NEXTGEN_CHATBOT.md) (§1.3, FR-6, FR-7) and [SYSTEM_DESIGN_NEXUSIQ.md](./SYSTEM_DESIGN_NEXUSIQ.md).
+
 This document provides a comprehensive breakdown of the Role-Based Access Control (RBAC) model implemented in MinaIQ. It details user types, system permissions, API enforcement, security isolation principles, and workflow decision trees.
 
 ---

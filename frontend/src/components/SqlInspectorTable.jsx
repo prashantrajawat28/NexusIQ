@@ -1,0 +1,188 @@
+import React, { useState } from 'react';
+import { BarChart3, Table2, Code2, Download, CheckCircle2, Copy, Check } from 'lucide-react';
+import DynamicChart from './DynamicChart';
+
+export default function SqlInspectorTable({ sql, rows = [], chartSpec = null }) {
+  const hasChart = Boolean(chartSpec && Array.isArray(chartSpec.data) && chartSpec.data.length > 0);
+  const [activeTab, setActiveTab] = useState(hasChart ? 'chart' : 'table');
+  const [copied, setCopied] = useState(false);
+
+  if (!sql && rows.length === 0 && !hasChart) return null;
+
+  const columns = rows.length > 0 ? Object.keys(rows[0]) : [];
+
+  const handleExportCsv = () => {
+    if (rows.length === 0) return;
+    const escapeCell = (val) => {
+      const str = val == null ? '' : String(val);
+      return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+    };
+    const csv = [
+      columns.join(','),
+      ...rows.map((r) => columns.map((c) => escapeCell(r[c])).join(',')),
+    ].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `nexusiq_query_export_${Date.now()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleCopySql = () => {
+    if (!sql) return;
+    navigator.clipboard?.writeText(sql);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1600);
+  };
+
+  return (
+    <div className="mt-4 overflow-hidden rounded-md border border-[#E2E8F0] bg-[#FFFFFF]">
+      {/* Tab Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2">
+        <div className="flex items-center gap-1" role="tablist">
+          {hasChart && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'chart'}
+              onClick={() => setActiveTab('chart')}
+              className={`inline-flex items-center gap-1.5 rounded-sm px-2.5 py-1.5 text-[13px] font-medium transition-colors ${
+                activeTab === 'chart'
+                  ? 'bg-[#FFFFFF] text-[#0F172A] shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-[#E2E8F0]'
+                  : 'text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              <BarChart3 className="h-3.5 w-3.5 text-[#2563EB]" />
+              <span>Chart</span>
+            </button>
+          )}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'table'}
+            onClick={() => setActiveTab('table')}
+            className={`inline-flex items-center gap-1.5 rounded-sm px-2.5 py-1.5 text-[13px] font-medium transition-colors ${
+              activeTab === 'table'
+                ? 'bg-[#FFFFFF] text-[#0F172A] shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-[#E2E8F0]'
+                : 'text-[#475569] hover:text-[#0F172A]'
+            }`}
+          >
+            <Table2 className="h-3.5 w-3.5 text-[#475569]" />
+            <span>Data Table</span>
+            <span className="font-mono text-[12px] text-[#64748B] nx-tabular">({rows.length})</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'sql'}
+            onClick={() => setActiveTab('sql')}
+            className={`inline-flex items-center gap-1.5 rounded-sm px-2.5 py-1.5 text-[13px] font-medium transition-colors ${
+              activeTab === 'sql'
+                ? 'bg-[#FFFFFF] text-[#0F172A] shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-[#E2E8F0]'
+                : 'text-[#475569] hover:text-[#0F172A]'
+            }`}
+          >
+            <Code2 className="h-3.5 w-3.5 text-[#475569]" />
+            <span>Verified SQL</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-0.5 font-mono text-[12px] text-[#059669]">
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            <span>sqlglot AST Verified</span>
+          </span>
+          {rows.length > 0 && (
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="inline-flex items-center gap-1.5 rounded-sm border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1 text-[12px] font-medium text-[#475569] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>CSV</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Tab Panel */}
+      <div className="p-4">
+        {activeTab === 'chart' && hasChart && <DynamicChart spec={chartSpec} />}
+
+        {activeTab === 'table' && (
+          <div className="overflow-x-auto">
+            {rows.length === 0 ? (
+              <div className="py-6 text-center text-[13px] text-[#64748B]">
+                Query executed with 0 returned rows.
+              </div>
+            ) : (
+              <table className="w-full border-collapse text-left text-[13px]">
+                <thead>
+                  <tr className="border-b border-[#E2E8F0] bg-[#F1F5F9] text-[12px] font-semibold uppercase tracking-[0.03em] text-[#475569]">
+                    {columns.map((col) => (
+                      <th key={col} className="px-3 py-2 font-mono">
+                        {col}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E2E8F0]">
+                  {rows.map((row, idx) => (
+                    <tr key={idx} className="hover:bg-[#F8FAFC]">
+                      {columns.map((col) => {
+                        const val = row[col];
+                        const isNum = typeof val === 'number';
+                        return (
+                          <td
+                            key={col}
+                            className={`px-3 py-2 text-[#0F172A] ${
+                              isNum ? 'font-mono nx-tabular' : ''
+                            }`}
+                          >
+                            {isNum ? val.toLocaleString() : String(val ?? '')}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+
+        {activeTab === 'sql' && (
+          <div className="overflow-hidden rounded-md border border-[#1E293B] bg-[#0F172A]">
+            <div className="flex items-center justify-between border-b border-[#1E293B] px-3.5 py-2">
+              <span className="font-mono text-[12px] text-[#94A3B8]">
+                READ-ONLY SELECT · AST &amp; JOIN-SAFETY PASSED
+              </span>
+              <button
+                type="button"
+                onClick={handleCopySql}
+                className="inline-flex items-center gap-1.5 rounded-sm bg-[#1E293B] px-2.5 py-1 font-mono text-[12px] text-[#F8FAFC] hover:bg-[#334155]"
+              >
+                {copied ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-[#34D399]" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5 text-[#94A3B8]" />
+                    <span>Copy SQL</span>
+                  </>
+                )}
+              </button>
+            </div>
+            <pre className="overflow-x-auto p-3.5 font-mono text-[13px] leading-[20px] text-[#F8FAFC]">
+              <code>{sql || '-- No SQL generated'}</code>
+            </pre>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

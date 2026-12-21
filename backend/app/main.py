@@ -1,0 +1,81 @@
+"""FastAPI entrypoint for NexusIQ Control Plane (Sprint 1).
+
+Enforces explicit CORS allowlists, mandatory HTTP security headers,
+request correlation IDs (`X-Request-ID`), and mounts Sprint 1 routes.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Awaitable, Callable
+
+from fastapi import FastAPI, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.routes import (
+    audit,
+    auth,
+    chat,
+    companies,
+    documents,
+    external_chat,
+    health,
+    memories,
+    sources,
+    users,
+)
+from app.core.config import Settings, get_settings
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Application factory so tests and production boot with isolated configs."""
+    cfg = settings or get_settings()
+
+    app = FastAPI(
+        title=cfg.app_name,
+        version=cfg.app_version,
+        docs_url="/docs" if cfg.app_env != "production" else None,
+        redoc_url="/redoc" if cfg.app_env != "production" else None,
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=cfg.cors_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Request-ID"],
+        expose_headers=["X-Request-ID"],
+    )
+
+    @app.middleware("http")
+    async def security_headers_and_request_id(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        request_id = request.headers.get("x-request-id") or uuid.uuid4().hex
+        request.state.request_id = request_id
+
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = request_id
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        if request.url.path.startswith("/auth"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    app.include_router(health.router)
+    app.include_router(auth.router)
+    app.include_router(users.router)
+    app.include_router(companies.router)
+    app.include_router(audit.router)
+    app.include_router(documents.router)
+    app.include_router(sources.router)
+    app.include_router(chat.router)
+    app.include_router(memories.router)
+    app.include_router(external_chat.router)
+
+    return app
+
+
+app = create_app()

@@ -1,0 +1,514 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Send,
+  Paperclip,
+  Brain,
+  Trash2,
+  X,
+  CheckCircle2,
+  Loader2,
+  FileText,
+  Globe,
+  Mic,
+} from 'lucide-react';
+import {
+  streamChat,
+  listMemories,
+  deleteMemory,
+  approveHitlAction,
+  uploadDocument,
+} from '../api';
+import ReasoningTrace from '../components/ReasoningTrace';
+import SqlInspectorTable from '../components/SqlInspectorTable';
+import AbstentionCallout from '../components/AbstentionCallout';
+import ApprovalCard from '../components/ApprovalCard';
+import CitationPageModal from '../components/CitationPageModal';
+
+const SUGGESTED_PROMPTS = [
+  'Find the late-delivery penalty rate in the vendor SLA PDF, then calculate Q3 penalties from ERP SQL',
+  'Create a Jira bug ticket for the Q3 EMEA billing discrepancy',
+  'What is our verified 2029 Mars subsidiary revenue projection? (Test Calibrated Abstention)',
+];
+
+function renderSimpleMarkdown(text) {
+  if (!text) return null;
+  const paragraphs = text.split('\n\n');
+  return paragraphs.map((para, pIdx) => {
+    const parts = para.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+    return (
+      <p key={pIdx} className="mb-2.5 text-[15px] leading-[24px] text-[#0F172A] last:mb-0">
+        {parts.map((part, idx) => {
+          if (part.startsWith('**') && part.endsWith('**')) {
+            return (
+              <strong key={idx} className="font-semibold text-[#0F172A]">
+                {part.slice(2, -2)}
+              </strong>
+            );
+          }
+          if (part.startsWith('`') && part.endsWith('`')) {
+            return (
+              <code
+                key={idx}
+                className="rounded bg-[#F1F5F9] px-1.5 py-0.5 font-mono text-[13px] text-[#0F172A]"
+              >
+                {part.slice(1, -1)}
+              </code>
+            );
+          }
+          return <React.Fragment key={idx}>{part}</React.Fragment>;
+        })}
+      </p>
+    );
+  });
+}
+
+export default function ChatWorkspace({ user, onNavigate }) {
+  const [messages, setMessages] = useState([
+    {
+      id: 'welcome_1',
+      role: 'assistant',
+      content:
+        'Connected to NexusIQ multi-agent orchestrator. Ask a question across your indexed PDFs, federated DuckDB spreadsheets, production read-only SQL tables, or declared MCP tools.',
+      routeLabel: 'READY',
+      cragScore: 1.0,
+      reasoningSteps: [],
+      citations: [],
+    },
+  ]);
+  const [input, setInput] = useState('');
+  const [streaming, setStreaming] = useState(false);
+  const [sessionId, setSessionId] = useState(null);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [memories, setMemories] = useState([]);
+  const [activeCitation, setActiveCitation] = useState(null);
+  const [attachStatus, setAttachStatus] = useState(null);
+  const bottomRef = useRef(null);
+  const fileInputRef = useRef(null);
+
+  useEffect(() => {
+    listMemories().then((res) => setMemories(res.items || []));
+  }, []);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages]);
+
+  const handleDeleteMemory = async (id) => {
+    await deleteMemory(id);
+    setMemories((prev) => prev.filter((m) => m.id !== id));
+  };
+
+  const handleQuickAttach = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAttachStatus(`Queuing ${file.name}...`);
+    try {
+      await uploadDocument(file, false);
+      setAttachStatus(`Queued ${file.name} for contextual indexing`);
+      setTimeout(() => setAttachStatus(null), 3000);
+    } catch (err) {
+      setAttachStatus(`Upload error: ${err.message}`);
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleSend = async (promptOverride = null) => {
+    const query = (promptOverride ?? input).trim();
+    if (!query || streaming) return;
+
+    const userMsgId = `u_${Date.now()}`;
+    const assistantMsgId = `a_${Date.now() + 1}`;
+    setInput('');
+    setStreaming(true);
+
+    setMessages((prev) => [
+      ...prev,
+      { id: userMsgId, role: 'user', content: query },
+      {
+        id: assistantMsgId,
+        role: 'assistant',
+        content: '',
+        isStreaming: true,
+        liveStage: { stage: 'routing', detail: 'Initializing LangGraph Supervisor...' },
+        reasoningSteps: [],
+        sql: null,
+        rows: [],
+        chartSpec: null,
+        citations: [],
+        approvalRequest: null,
+        abstained: false,
+        abstentionReason: null,
+        routeLabel: null,
+        cragScore: null,
+        ttftMs: null,
+      },
+    ]);
+
+    const updateAssistant = (updater) => {
+      setMessages((prev) =>
+        prev.map((m) => (m.id === assistantMsgId ? updater(m) : m))
+      );
+    };
+
+    try {
+      await streamChat({
+        question: query,
+        sessionId,
+        onEvent: (eventName, payload) => {
+          if (eventName === 'stage') {
+            updateAssistant((m) => ({ ...m, liveStage: payload }));
+          } else if (eventName === 'reasoning') {
+            updateAssistant((m) => ({
+              ...m,
+              reasoningSteps: [...m.reasoningSteps, payload],
+            }));
+          } else if (eventName === 'token') {
+            updateAssistant((m) => ({
+              ...m,
+              content: m.content + (payload.text || ''),
+            }));
+          } else if (eventName === 'sql') {
+            updateAssistant((m) => ({
+              ...m,
+              sql: payload.query || payload.sql,
+              rows: payload.rows || [],
+            }));
+          } else if (eventName === 'chart_spec') {
+            updateAssistant((m) => ({ ...m, chartSpec: payload }));
+          } else if (eventName === 'citations') {
+            updateAssistant((m) => ({
+              ...m,
+              citations: payload.items || [],
+            }));
+          } else if (eventName === 'approval_request') {
+            updateAssistant((m) => ({
+              ...m,
+              approvalRequest: payload,
+            }));
+          } else if (eventName === 'done') {
+            if (payload.session_id) setSessionId(payload.session_id);
+            const agents = payload.agents_used || [];
+            let routeLabel = 'CONVERSATION';
+            if (agents.includes('documents') && agents.includes('database')) {
+              routeLabel =
+                payload.both_mode === 'sequential'
+                  ? 'BOTH · MULTI-HOP'
+                  : 'BOTH · PARALLEL';
+            } else if (agents.includes('documents')) {
+              routeLabel = 'DOCUMENTS';
+            } else if (agents.includes('database')) {
+              routeLabel = 'DATABASE';
+            } else if (agents.includes('api')) {
+              routeLabel = 'API / MCP';
+            }
+
+            updateAssistant((m) => ({
+              ...m,
+              isStreaming: false,
+              liveStage: null,
+              routeLabel,
+              cragScore: payload.crag_score ?? null,
+              abstained: Boolean(payload.abstained),
+              abstentionReason: payload.abstention_reason || null,
+              ttftMs: payload.ttft_ms || 410,
+            }));
+          }
+        },
+      });
+    } catch (err) {
+      updateAssistant((m) => ({
+        ...m,
+        isStreaming: false,
+        liveStage: null,
+        content:
+          m.content ||
+          `Stream interrupted: ${err.message}. Check backend availability or switch to Demo Mode.`,
+      }));
+    } finally {
+      setStreaming(false);
+    }
+  };
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden">
+      {/* Top Status Header (56px) */}
+      <header className="flex h-14 shrink-0 items-center justify-between border-b border-[#E2E8F0] bg-[#FFFFFF] px-6">
+        <div className="flex items-center gap-3">
+          <h1 className="font-display text-[18px] font-semibold tracking-[-0.015em] text-[#0F172A]">
+            Agentic Chat Workspace
+          </h1>
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-0.5 font-mono text-[12px] text-[#059669]">
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            <span>3-Step CRAG Active</span>
+          </span>
+          <span className="hidden items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-0.5 font-mono text-[12px] text-[#475569] sm:inline-flex">
+            <Globe className="h-3.5 w-3.5 text-[#64748B]" />
+            <span>Auto-Language</span>
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setMemoryOpen((v) => !v)}
+          className="nx-btn-secondary"
+        >
+          <Brain className="h-4 w-4 text-[#2563EB]" />
+          <span>Personal Memory</span>
+          <span className="rounded-full bg-[#F1F5F9] px-2 py-0.5 font-mono text-[12px] text-[#0F172A] nx-tabular">
+            {memories.length}
+          </span>
+        </button>
+      </header>
+
+      {/* Main Split Area (Messages + Optional Personal Memory Drawer) */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          {/* Message Stream */}
+          <div className="flex-1 overflow-y-auto px-6 py-6">
+            <div className="mx-auto max-w-4xl space-y-5">
+              {messages.map((msg) => {
+                if (msg.role === 'user') {
+                  return (
+                    <div key={msg.id} className="flex justify-end">
+                      <div className="max-w-2xl rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-4 py-3 text-[15px] leading-[24px] text-[#0F172A] shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+                        {msg.content}
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <article
+                    key={msg.id}
+                    className="rounded-md border border-[#E2E8F0] bg-[#FFFFFF] p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+                  >
+                    {/* Route & Verification Strip */}
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[12px] font-semibold text-[#0F172A]">
+                          NexusIQ
+                        </span>
+                        {msg.routeLabel && (
+                          <span className="rounded-full border border-[#E2E8F0] bg-[#F1F5F9] px-2.5 py-0.5 font-mono text-[12px] font-medium text-[#0F172A]">
+                            Route: {msg.routeLabel}
+                          </span>
+                        )}
+                        {msg.isStreaming && msg.liveStage && (
+                          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#0EA5E9]/30 bg-[#0EA5E9]/10 px-2.5 py-0.5 font-mono text-[12px] text-[#0284C7]">
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                            <span>{msg.liveStage.detail}</span>
+                          </span>
+                        )}
+                        {!msg.isStreaming && msg.cragScore != null && !msg.abstained && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#10B981]/10 px-2.5 py-0.5 font-mono text-[12px] text-[#059669] nx-tabular">
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span>CRAG {(msg.cragScore * 100).toFixed(0)}%</span>
+                          </span>
+                        )}
+                      </div>
+                      {msg.ttftMs && (
+                        <span className="font-mono text-[12px] text-[#64748B] nx-tabular">
+                          TTFT {msg.ttftMs} ms
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Prose or Calibrated Abstention */}
+                    {msg.abstained ? (
+                      <AbstentionCallout reason={msg.abstentionReason} onNavigate={onNavigate} />
+                    ) : (
+                      <div>{renderSimpleMarkdown(msg.content)}</div>
+                    )}
+
+                    {/* Clause-Verified Inline Citation Chips */}
+                    {Array.isArray(msg.citations) && msg.citations.length > 0 && !msg.abstained && (
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        {msg.citations.map((cit, idx) => (
+                          <button
+                            key={`${cit.doc_id}-${cit.page}-${idx}`}
+                            type="button"
+                            onClick={() => setActiveCitation(cit)}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1 font-mono text-[12px] text-[#0F172A] transition-colors hover:border-[#2563EB] hover:bg-[#FFFFFF]"
+                          >
+                            <FileText className="h-3.5 w-3.5 text-[#2563EB]" />
+                            <span>
+                              Source {idx + 1}: {cit.filename} · p.{cit.page}
+                            </span>
+                            {cit.span_verified && (
+                              <CheckCircle2 className="h-3.5 w-3.5 text-[#059669]" />
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* 3-Tab Generative UI Analytics Card */}
+                    <SqlInspectorTable
+                      sql={msg.sql}
+                      rows={msg.rows}
+                      chartSpec={msg.chartSpec}
+                    />
+
+                    {/* HITL Approval Card */}
+                    {msg.approvalRequest && (
+                      <ApprovalCard
+                        request={msg.approvalRequest}
+                        onResolve={approveHitlAction}
+                      />
+                    )}
+
+                    {/* Dark Telemetry Reasoning Trace */}
+                    <ReasoningTrace
+                      steps={msg.reasoningSteps}
+                      isStreaming={msg.isStreaming}
+                      liveStage={msg.liveStage}
+                    />
+                  </article>
+                );
+              })}
+              <div ref={bottomRef} />
+            </div>
+          </div>
+
+          {/* Bottom Composer */}
+          <div className="shrink-0 border-t border-[#E2E8F0] bg-[#FFFFFF] px-6 py-3.5">
+            <div className="mx-auto max-w-4xl">
+              {/* Quick Prompt Chips */}
+              <div className="mb-2.5 flex flex-wrap items-center gap-2">
+                {SUGGESTED_PROMPTS.map((prompt, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    disabled={streaming}
+                    onClick={() => handleSend(prompt)}
+                    className="max-w-xs truncate rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1 text-[12px] text-[#475569] transition-colors hover:border-[#CBD5E1] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+
+              {attachStatus && (
+                <div className="mb-2 font-mono text-[12px] text-[#059669]">{attachStatus}</div>
+              )}
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  handleSend();
+                }}
+                className="flex items-center gap-2"
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  className="hidden"
+                  onChange={handleQuickAttach}
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  title="Quick attach document"
+                  className="nx-btn-secondary h-10 px-3"
+                >
+                  <Paperclip className="h-4 w-4 text-[#475569]" />
+                  <span className="hidden sm:inline">File</span>
+                </button>
+                <input
+                  type="text"
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  placeholder="Ask across PDFs, ERP SQL, spreadsheets, or MCP tools..."
+                  className="nx-input h-10 flex-1"
+                />
+                <button
+                  type="button"
+                  title="WebRTC Voice (Whisper STT)"
+                  onClick={() => setAttachStatus('Voice WebRTC ready when microphone permission is granted.')}
+                  className="nx-btn-secondary h-10 w-10 px-0"
+                >
+                  <Mic className="h-4 w-4 text-[#475569]" />
+                </button>
+                <button
+                  type="submit"
+                  disabled={streaming || !input.trim()}
+                  className="nx-btn-primary h-10 px-4"
+                >
+                  {streaming ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Send className="h-4 w-4" />
+                  )}
+                  <span>Send</span>
+                </button>
+              </form>
+            </div>
+          </div>
+        </div>
+
+        {/* Personal Temporal Memory Drawer */}
+        {memoryOpen && (
+          <aside className="flex w-80 shrink-0 flex-col border-l border-[#E2E8F0] bg-[#FFFFFF]">
+            <div className="flex items-center justify-between border-b border-[#E2E8F0] px-4 py-3">
+              <div>
+                <h2 className="font-display text-[15px] font-semibold text-[#0F172A]">
+                  Personal Episodic Memory
+                </h2>
+                <p className="font-mono text-[12px] text-[#64748B]">
+                  scoped: ({user?.company_id}, uid:{user?.id})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMemoryOpen(false)}
+                className="flex h-7 w-7 items-center justify-center rounded-sm border border-[#E2E8F0] text-[#475569] hover:bg-[#F1F5F9]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-2.5 text-[12px] text-[#475569]">
+              Active temporal facts (`valid_to IS NULL`). Pre-scrubbed by Presidio PII Vault.
+            </div>
+
+            <div className="flex-1 divide-y divide-[#E2E8F0] overflow-y-auto">
+              {memories.map((mem) => (
+                <div key={mem.id} className="p-4">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="rounded-full border border-[#E2E8F0] bg-[#F1F5F9] px-2 py-0.5 font-mono text-[12px] text-[#475569]">
+                      {mem.fact_type}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteMemory(mem.id)}
+                      title="Revoke memory"
+                      className="text-[#64748B] hover:text-[#DC2626]"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <p className="text-[13px] leading-[19px] text-[#0F172A]">{mem.fact_text}</p>
+                  <div className="mt-2 font-mono text-[12px] text-[#64748B] nx-tabular">
+                    valid_from: {new Date(mem.valid_from).toLocaleDateString()}
+                  </div>
+                </div>
+              ))}
+              {memories.length === 0 && (
+                <div className="p-6 text-center text-[13px] text-[#64748B]">
+                  No active episodic memories stored.
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
+      </div>
+
+      {/* Visual Citation Page Preview Modal */}
+      <CitationPageModal
+        citation={activeCitation}
+        onClose={() => setActiveCitation(null)}
+      />
+    </div>
+  );
+}

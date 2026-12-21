@@ -1,6 +1,8 @@
 # System Design Specification: NexusIQ
 ## End-to-End Architecture for a Next-Gen Multi-Agent Enterprise RAG & SQL Platform
 
+> **Version:** `2.1.0` — Aligned with [PRD_NEXTGEN_CHATBOT.md](./PRD_NEXTGEN_CHATBOT.md) and [V2_UPDATES_AND_COMPETITIVE_ROADMAP.md](./V2_UPDATES_AND_COMPETITIVE_ROADMAP.md). Default runtime target: **Cloud / Hybrid API Profile** (Docker Postgres + ChromaDB/DuckDB + OpenAI/Gemini/Groq via `.env`), with 1-switch offline Ollama fallback.
+
 ---
 
 ## 1. System Design Overview & Architectural Principles
@@ -10,17 +12,22 @@
 ### Core Design Tenets
 
 1. **Three-Store Isolation**:
-   - **Control Plane (`app_meta` in PostgreSQL)**: Users, companies, encrypted credentials, ingestion queues, audit logs, chat history, and semantic memories.
-   - **Hybrid Vector & Lexical Store (ChromaDB/Qdrant + BM25 Index)**: Document chunk embeddings, sparse lexical indexes, and tenant/privacy metadata.
+   - **Control Plane (`app_meta` in PostgreSQL)**: Users, companies, encrypted credentials, ingestion queues, audit logs, chat history, and temporally versioned episodic memories (`user_memories`).
+   - **Hybrid Vector & Lexical Store (ChromaDB/Qdrant + BM25 Index)**: Context-prefixed document chunk embeddings, sparse lexical indexes, structural layout block metadata, and tenant/privacy metadata.
    - **Federated Analytical Data Plane (DuckDB + Read-Only External SQL)**: Cleaned Parquet datasets for spreadsheets and strictly read-only SQLAlchemy connections to external customer databases. The SQL Agent never receives credentials to `app_meta`.
 2. **Deterministic Guardrails Around Probabilistic LLMs**:
    - LLMs never execute raw SQL unchecked—`sqlglot` AST parsing, table allowlists, `join_safety` cardinality guards, and `rapidfuzz` value grounding act as deterministic gates.
    - LLMs never invent REST URLs—only admin-declared GET operations or verified MCP tool schemas are callable.
+   - Claims are verified through a **3-step Clause-Level CRAG Contract** (Claim-to-Span Mapping, Cross-Chunk Stitching Guard, Calibrated Abstention) before reaching the user.
 3. **Zero-Blocking Asynchronous I/O**:
-   - Chat responses stream over **Server-Sent Events (SSE)** with granular stage, reasoning, token, SQL, citation, and chart payloads.
-   - Heavy file parsing, OCR, and embedding generation run out-of-band in a Postgres-backed job queue (`SELECT ... FOR UPDATE SKIP LOCKED`) with worker heartbeats.
-4. **Compute & Model Agnosticism**:
-   - Every LLM, embedding model, reranker, and OCR engine sits behind an adapter interface so the entire platform runs **100% free and offline** (Ollama + `sentence-transformers` + `bge-reranker` + Tesseract + ChromaDB + DuckDB) or scales seamlessly to cloud frontier models.
+   - Chat responses stream over **Server-Sent Events (SSE)** with granular stage, reasoning, token, SQL, citation, chart, approval, and abstention payloads.
+   - Heavy layout parsing, OCR, contextual header enrichment, embedding generation, and periodic episodic memory reflection run out-of-band in a Postgres-backed job worker (`SELECT ... FOR UPDATE SKIP LOCKED`) with worker heartbeats.
+4. **Compute & Model Agnosticism (Cloud/Hybrid Default + Offline Toggle)**:
+   - Every LLM, embedding model, reranker, and OCR engine sits behind a provider adapter configured via `.env`. By default, NexusIQ runs the **Cloud / Hybrid API Profile** (local Docker Postgres + ChromaDB/DuckDB paired with OpenAI / Gemini / Groq APIs and Gemini Vision OCR, guarded by Presidio PII scrubbing) and switches cleanly to a **100% free offline stack** (Ollama + `sentence-transformers` + `bge-reranker` + Tesseract) or an enterprise GPU cluster without code changes.
+
+### 1.1 Explicit Architectural Non-Goals & Trade-Offs (V2.1)
+- **Skip Heavy GraphRAG-First Pipelines**: Entity relationships and aggregations already live natively in DuckDB and read-only ERP SQL tables; maintaining a full LLM-extracted knowledge graph adds indexing cost, latency, and drift that is outperformed by Contextual Hybrid BM25 + `bge-m3` + `bge-reranker-large` for unstructured text.
+- **Skip Decentralized GPU Clouds (e.g., Telegram Cocoon)**: Routing enterprise documents or SQL schemas over untrusted decentralized GPU nodes creates latency variance, compliance exposure, and data-residency violations. NexusIQ standardizes on audited enterprise Cloud APIs and local Ollama.
 
 ---
 
@@ -31,45 +38,47 @@ The platform is organized into six decoupled architectural tiers:
 ```mermaid
 flowchart TB
     subgraph T1["Tier 1: Multi-Channel Client Layer"]
-        WebApp["React 18 + Vite Web App\n(Chat, Dynamic Charts, Reasoning Drawer, Admin)"]
-        Widget["Embeddable JS Widget\n(Domain-Locked External Chat)"]
+        WebApp["React 18 + Vite Web App\n(Chat, Dynamic Charts, Reasoning Drawer, Chunk Audit, Admin)"]
+        Widget["Embeddable Shadow DOM Widget\n(Domain-Locked External Chat)"]
+        Workplace["Workplace Channels (V2+ P1)\n(Slack, MS Teams, Serverless Telegram Bridge)"]
         VoiceUI["WebRTC Voice Interface\n(Whisper STT + Kokoro TTS)"]
     end
 
     subgraph T2["Tier 2: API Gateway & Zero-Trust Security Edge"]
         Gateway["FastAPI Middleware\n(Security Headers, CORS, Request ID)"]
-        AuthEdge["Auth & Tenant Guard\n(JWT + SHA-256 Refresh / X-API-Key + Rate Limit)"]
+        AuthEdge["Auth, Tenant & VMG Guard\n(JWT + SHA-256 Refresh / X-API-Key + Rate Limit + Memory Write-Block)"]
         Presidio["Inline PII Anonymizer\n(Microsoft Presidio Scrub & Restore)"]
     end
 
     subgraph T3["Tier 3: LangGraph Cognitive Orchestration Engine"]
-        MemRewriter["Episodic Memory Injector\n& Contextual Query Rewriter"]
+        MemRewriter["Temporal Memory Injector\n& Contextual Query Rewriter"]
         Supervisor{"Hybrid Supervisor Router\n(Deterministic Signals + LLM)"}
         Handoff["Handoff & Fallback Controller"]
-        CRAG["CRAG Groundedness Verifier\n& Citation Anchor Checker"]
-        Synth["Bilingual Synthesizer\n(SSE Token & Metadata Streamer)"]
+        CRAG["3-Step Clause-Level CRAG\n(Claim-to-Span + Stitching Guard + Calibrated Abstention)"]
+        Synth["Bilingual Synthesizer\n(SSE Token, Metadata & Abstention Streamer)"]
     end
 
     subgraph T4["Tier 4: Specialist Execution Engines"]
-        DocEngine["Hybrid RAG Engine\n(Anchor Fast-Path + BM25/Dense RRF + Reranker)"]
+        DocEngine["Contextual Hybrid RAG Engine\n(Anchor Fast-Path + BM25/Dense RRF + Reranker)"]
         SQLEngine["Federated Text-to-SQL Engine\n(DuckDB + sqlglot AST + Self-Heal + Auto-Chart)"]
-        ReconEngine["Cross-Source Reconciliation Engine\n(PDF Extractions vs. ERP SQL Diff)"]
+        ReconEngine["Dual 'both' Execution Engine\n(Parallel Reconciliation Diff & Sequential Doc->SQL Multi-Hop)"]
         ToolEngine["Declarative API & MCP Runner\n(Read Ops + HITL Write Gate)"]
     end
 
     subgraph T5["Tier 5: Three-Plane Storage Layer"]
-        PGMeta[("PostgreSQL Control Plane\napp_meta + Fernet Vault + HITL State")]
+        PGMeta[("PostgreSQL Control Plane\napp_meta + Fernet Vault + Temporal Memory + HITL")]
         VecStore[("Vector & Lexical Store\nChromaDB / Qdrant + BM25 Index")]
         DataPlane[("Analytical Data Plane\nDuckDB Parquet + Read-Only ERP SQL")]
     end
 
     subgraph T6["Tier 6: Async Worker & Observability Layer"]
-        Worker["Ingestion Worker Pool\n(SKIP LOCKED + PyMuPDF/OCR + Tabular Cleaner)"]
-        Obs["Observability & Evals\n(Langfuse Traces + Prometheus + RAGAS CI)"]
+        Worker["Ingestion & Memory Worker Pool\n(SKIP LOCKED + Layout/OCR + Context Chunk + Reflection)"]
+        Obs["Observability & Evals\n(Langfuse Traces + Prometheus + RAGAS/LongMemEval CI)"]
     end
 
     WebApp --> Gateway
     Widget --> Gateway
+    Workplace --> Gateway
     VoiceUI --> Gateway
     Gateway --> AuthEdge --> Presidio --> MemRewriter --> Supervisor
 
@@ -111,6 +120,8 @@ Every conversation turn flows through a single typed state object (`NexusChatSta
 from typing import Any, Callable, Dict, List, Literal, Optional, TypedDict
 
 Route = Literal["documents", "database", "api", "both", "conversation"]
+BothMode = Literal["parallel", "sequential"]
+SourceChannel = Literal["web", "external_widget", "slack", "teams", "telegram", "voice"]
 
 class ReasoningStep(TypedDict):
     node: str
@@ -118,23 +129,35 @@ class ReasoningStep(TypedDict):
     duration_ms: float
     metadata: Dict[str, Any]
 
+class CragVerdict(TypedDict, total=False):
+    grounded: bool
+    score: float
+    claim_spans: List[Dict[str, Any]]   # Claim -> retrieved chunk span / SQL row mapping
+    stitching_flags: List[str]          # Detected unsupported cross-chunk causal claims
+    abstained: bool
+    abstention_reason: Optional[str]
+
 class NexusChatState(TypedDict, total=False):
-    # --- Identity & Scoping ---
+    # --- Identity, Channel & Memory Governance ---
     company_id: str
     user_id: Optional[int]
     session_id: str
+    source_channel: SourceChannel
+    allow_memory_write: bool            # Always False for external_widget (VMG guardrail)
 
     # --- Input & Privacy ---
     question: str
     anonymized_question: str
     pii_map: Dict[str, str]
     rewritten_question: Optional[str]
-    episodic_facts: List[str]
+    episodic_facts: List[str]           # Active temporal memories (valid_to IS NULL)
     language: str
 
     # --- Routing & Telemetry ---
     initial_route: Route
     signal_route: Optional[Route]
+    both_execution_mode: Optional[BothMode]  # parallel reconciliation vs. sequential Doc->SQL
+    hop_context: Dict[str, Any]              # Structured params passed from DocAgent -> SQLAgent
     reasoning_trace: List[ReasoningStep]
 
     # --- Specialist Inputs & Outputs ---
@@ -146,15 +169,16 @@ class NexusChatState(TypedDict, total=False):
     api_result: Dict[str, Any]
     reconciliation_result: Dict[str, Any]
 
-    # --- V2 Self-Healing, CRAG & HITL ---
+    # --- V2+ Self-Healing, 3-Step CRAG & HITL ---
     sql_retry_count: int
     sql_error_history: List[str]
-    crag_verdict: Dict[str, Any]
+    crag_verdict: CragVerdict
     hitl_pending_action: Optional[Dict[str, Any]]
     chart_spec: Optional[Dict[str, Any]]
 
     # --- Final Output & Streaming ---
     answer: str
+    abstained: bool
     citations: List[Dict[str, Any]]
     sql: Optional[str]
     database_rows: List[Dict[str, Any]]
@@ -169,14 +193,22 @@ class NexusChatState(TypedDict, total=False):
 ```mermaid
 stateDiagram-v2
     [*] --> PrivacyAndMemory: Receive Request
-    PrivacyAndMemory --> QueryRewriter: PII Masked + Facts Loaded
+    PrivacyAndMemory --> QueryRewriter: PII Masked + Active Temporal Facts Loaded
     QueryRewriter --> SupervisorRouter: Rewritten Query + Language
 
     SupervisorRouter --> ConversationNode: route == "conversation"
     SupervisorRouter --> DocumentAgent: route == "documents"
     SupervisorRouter --> DatabaseAgent: route == "database"
     SupervisorRouter --> ApiMcpAgent: route == "api"
-    SupervisorRouter --> ReconciliationParallel: route == "both"
+    SupervisorRouter --> ReconciliationParallel: route == "both" (parallel)
+    SupervisorRouter --> SequentialMultiHop: route == "both" (sequential)
+
+    state SequentialMultiHop {
+        [*] --> DocExtractParams
+        DocExtractParams --> ParameterizeSQL: Populate hop_context
+        ParameterizeSQL --> DatabaseExec: sqlglot + Execute
+        DatabaseExec --> [*]
+    }
 
     state DatabaseAgent {
         [*] --> SchemaPrune
@@ -204,35 +236,41 @@ stateDiagram-v2
     DatabaseAgent --> HandoffCheck: NO_MATCH / Error
     HandoffCheck --> DocumentAgent: Fallback to Docs
     HandoffCheck --> DatabaseAgent: Fallback to SQL
-    HandoffCheck --> CRAGVerifier: Terminal or Exhausted
+    HandoffCheck --> CalibratedAbstention: Exhausted / Unverifiable
 
     DocumentAgent --> CRAGVerifier: Chunks Found
+    DatabaseAgent --> CRAGVerifier: Rows Returned
     ReconciliationParallel --> CRAGVerifier: Diff Computed
+    SequentialMultiHop --> CRAGVerifier: Hop Result Ready
     ApiMcpAgent --> CRAGVerifier: Tool Output
     ConversationNode --> Synthesizer
 
-    CRAGVerifier --> Synthesizer: Groundedness Verified
+    CRAGVerifier --> Synthesizer: Claim-to-Span & Stitching Passed
+    CRAGVerifier --> CalibratedAbstention: Below Threshold / Unsupported Claim
+    CalibratedAbstention --> Synthesizer: Force Explicit Abstention
     Synthesizer --> [*]: Stream SSE & De-anonymize PII
 ```
 
 ---
 
-### 3.2 Hybrid Document RAG + Cross-Encoder Reranking + CRAG Pipeline
+### 3.2 Contextual Hybrid Document RAG, Layout Parsing & 3-Step Clause-Level CRAG
 
-Pure dense vector search fails on exact alphanumeric identifiers (SKUs, invoice IDs, legal clause numbers like `4.2.1`). NexusIQ runs a **two-path hybrid pipeline** backed by exact page boundaries in `document_pages`.
+Pure dense vector search fails on exact alphanumeric identifiers (SKUs, invoice IDs, legal clause numbers like `4.2.1`), while naive fixed-size chunking strips document titles and section headers from extracted paragraphs. NexusIQ combines **layout-preserving extraction + ingestion-time contextual chunking** with a **two-path hybrid retrieval and 3-step CRAG verification pipeline** backed by exact page boundaries in `document_pages`.
 
 ```mermaid
 flowchart LR
     subgraph Ingest["Offline Async Ingestion Pipeline"]
         Up["Upload File"] --> Q["Postgres ingestion_jobs\n(SKIP LOCKED)"]
-        Q --> Ext["PyMuPDF Native Text\n+ Vision/Tesseract OCR"]
-        Ext --> Pages["document_pages Table\n(Page Text + Image ID)"]
+        Q --> Ext["Layout-Aware PyMuPDF\n(Tables/Columns) + Vision/Tesseract OCR"]
+        Ext --> Pages["document_pages Table\n(Layout Blocks + Page Text + Image ID)"]
         Pages --> Chunk["Structure-Aware Chunker\n(600 tokens, 100 overlap)"]
-        Chunk --> DenseW["Dense Embeddings\n(BAAI/bge-m3 -> Chroma/Qdrant)"]
-        Chunk --> SparseW["Sparse Lexical Index\n(BM25 Tokens -> Index)"]
+        Chunk --> CtxEnrich["V2+ P0: Contextual Header Enricher\n(Title + Section + Page Prefix)"]
+        CtxEnrich --> ChunkAudit["document_chunks Metadata\n(Admin Chunk Audit View)"]
+        CtxEnrich --> DenseW["Dense Embeddings\n(bge-m3 / Cloud -> Chroma/Qdrant)"]
+        CtxEnrich --> SparseW["Sparse Lexical Index\n(BM25 Tokens -> Index)"]
     end
 
-    subgraph Query["Online Hybrid Retrieval Path"]
+    subgraph Query["Online Hybrid Retrieval & Verification Path"]
         UQuery["Query"] --> Anchor{"Anchor / Page\nDetector?"}
         Anchor -->|"Exact Page / Quote"| DetLookup["Deterministic Page Lookup\n(document_pages)"]
         Anchor -->|"Semantic / General"| ParSearch
@@ -246,7 +284,7 @@ flowchart LR
         DTop --> RRF["Reciprocal Rank Fusion\n(k = 60)"]
         STop --> RRF
         RRF --> Rerank["Cross-Encoder Reranker\n(BAAI/bge-reranker-large -> Top 6)"]
-        Rerank --> CRAGGate["CRAG Answerability &\nFaithfulness Gate"]
+        Rerank --> CRAGGate["V2+ P0: 3-Step Clause-Level CRAG\n(Span Map + Stitching Guard + Abstention)"]
     end
 ```
 
@@ -255,9 +293,14 @@ For every candidate chunk $d$ retrieved by Dense Vector search ($r_{\text{dense}
 
 $$RRF(d) = \frac{1}{60 + r_{\text{dense}}(d)} + \frac{1}{60 + r_{\text{bm25}}(d)}$$
 
+- **Ingestion-Time Contextual Chunking (V2+ P0)**: Before embedding into ChromaDB/Qdrant and indexing into BM25, `context_enricher.py` prepends a concise 1–2 sentence context header containing the document title, active section heading, and `page_number` from `document_pages` (e.g., `[Doc: Q3_2026_Subsidiary_Report.pdf | Section: EMEA Financial Performance | Page 14]`). This eliminates orphan numeric snippets for both dense and lexical search with zero new infrastructure.
+- **Layout-Aware Parsing & Admin Chunk Audit View (V2+ P1)**: `layout_parser.py` preserves tables, multi-column reading order, headers/footers, and figure captions during extraction and persists chunk boundaries linked to `document_pages.image_id` so admins can audit exact chunk splits via `GET /documents/{id}/chunks`.
 - **Tenant & Privacy Isolation**: Every retrieval query injects a mandatory metadata filter:
   `company_id == current_company` AND (`is_private == False` OR `uploaded_by_user_id == current_user_id`).
-- **CRAG Gate**: Before streaming begins, a fast binary evidence check verifies that the top-6 reranked passages explicitly support the answer. If not, control passes to the `handoff` engine to test structured sources before answering.
+- **3-Step Clause-Level CRAG & Anti-Hallucination Contract (V2+ P0)**: Upgrades `crag_evaluator.py` + `anchor_detector.py` from coarse pass/fail gating into three explicit verification steps before the Synthesizer streams:
+  1. **Claim-to-Span Mapping**: Every factual or numeric assertion in the candidate synthesis must bind to a retrieved chunk span or SQL result row; unmapped assertions are stripped or flagged.
+  2. **Cross-Chunk Stitching Guard**: Detects when a draft answer implies a causal or comparative relationship across two separate documents/pages that neither source supports.
+  3. **Calibrated Abstention**: If evidence confidence remains below threshold after `handoff` fallback has been exhausted, `crag_verdict["abstained"] = True` forces an explicit abstention (*"Insufficient verified evidence in your connected sources"*) instead of parametric gap-filling.
 
 ---
 
@@ -293,12 +336,21 @@ flowchart TD
 
 ---
 
-### 3.4 Cross-Source Reconciliation Engine (`both` Route)
+### 3.4 Dual `"both"` Execution Engine: Parallel Reconciliation & Sequential Multi-Hop
 
-When a user asks a reconciliation question (e.g., *"Check all uploaded Q3 vendor PDF invoices against our `purchase_orders` SQL table and flag discrepancies"*):
+When the Supervisor routes a query to `"both"`, it chooses between two execution modes via `state["both_execution_mode"]`:
+
+#### Mode A: Parallel Cross-Source Reconciliation (`both_execution_mode == "parallel"`)
+Used when independent unstructured and structured datasets must be compared (e.g., *"Check all uploaded Q3 vendor PDF invoices against our `purchase_orders` SQL table and flag discrepancies"*):
 1. **Document Extraction Sub-Step**: The Document Agent retrieves all matching invoice pages and uses structured JSON extraction (Pydantic schema) to normalize fields (`vendor_name`, `invoice_id`, `po_number`, `billed_amount`, `due_date`).
 2. **Ephemeral Staging**: Extracted JSON rows are loaded into an isolated, in-memory DuckDB table (`temp_doc_extractions`).
 3. **SQL Diff Execution**: The SQL Agent runs a deterministic `LEFT JOIN` / `FULL OUTER JOIN` between `temp_doc_extractions` and `purchase_orders`, computing `amount_variance = billed_amount - po_amount` and status mismatches with zero LLM arithmetic hallucinations.
+
+#### Mode B: Sequential Multi-Hop Execution (`both_execution_mode == "sequential"`, V2+ P0 — *DeepRAG*-Inspired)
+Used when structured SQL parameters depend on a rule, rate, or identifier discovered inside unstructured documents (e.g., *"Find the late-delivery penalty rate in the vendor PDF, then calculate total penalties from ERP SQL"*):
+1. **Hop 1 (`DocExtractParams`)**: `DocAgent` retrieves and verifies the governing clause from contextual chunks and extracts typed parameters (e.g., `{"penalty_rate_pct": 2.0, "grace_days": 5, "source_doc_id": "v_91", "page": 7}`) into `state["hop_context"]`.
+2. **Hop 2 (`ParameterizeSQL` → `DatabaseExec`)**: `SQLAgent` receives `state["hop_context"]` as read-only grounded constants in its SQL generation prompt, passes the resulting SQL through all 5 `sqlglot` AST gates (plus Self-Healing retries), and computes exact ERP aggregates.
+3. **Unified 3-Step CRAG Verification**: Both the extracted PDF clause span and SQL output rows enter `CRAGVerifier` so the final answer cites the exact policy page alongside the verified SQL query and rows.
 
 ---
 
@@ -331,11 +383,19 @@ sequenceDiagram
 
 ---
 
-### 3.6 Safe Episodic Memory & Inline PII Vault
+### 3.6 Temporally Versioned Episodic Memory, VMG Guardrails & Inline PII Vault
 
 - **Why Raw Chat History Was Avoided for SQL in V1**: Feeding prior turns directly into a SQL generator risks leaking stale `WHERE` clauses from earlier questions into new queries.
-- **V2 Solution (`memory_store.py`)**: A background post-turn extractor distills only **explicit, reusable business definitions and user preferences** (e.g., `"User defines 'Net ARR' as gross_arr - churn_discount"`, `"User's default region is APAC"`) into `user_memories`. These distilled facts are injected into a dedicated `[USER_PREFERENCES]` prompt block—never raw previous SQL strings.
-- **Inline PII Vault (`pii_guard.py`)**: Before any prompt leaves the server to an external LLM provider, Microsoft Presidio scans for `EMAIL_ADDRESS`, `PHONE_NUMBER`, `CREDIT_CARD`, `US_SSN`, and `IBAN_CODE`, replacing them with deterministic placeholders (`<EMAIL_1>`) in `state["pii_map"]`. The Synthesizer restores authorized tokens only in the final local SSE output stream.
+- **Temporal Versioning (`memory_store.py`, V2+ P0 — *Zep* / *Reflective Memory* Inspired)**: A background post-turn extractor distills only **explicit, reusable business definitions and user preferences** (e.g., *"User defines 'Net ARR' as gross_arr - churn_discount"*, *"From now on, calculate churn excluding trial accounts"*) into `app_meta.user_memories` with explicit temporal lifecycle columns:
+  - `valid_from` (timestamp), `valid_to` (nullable timestamp), `superseded_by` (nullable FK to newer `user_memories.id`), and `source_session_id`.
+  - Retrieval injects **only active facts** (`WHERE company_id = :cid AND user_id = :uid AND valid_to IS NULL`) into a dedicated `[USER_PREFERENCES]` prompt block—never raw previous SQL strings.
+  - Updating a rule atomically closes the old entry (`valid_to = NOW()`, `superseded_by = new_id`) instead of creating contradictory active memories.
+- **Periodic Consolidation Worker**: A scheduled reflection task inside `worker.py` periodically merges duplicate active memories and prunes stale or conflicting records.
+- **Verifiable Memory Governance (VMG) Guardrails (V2+ P0)**:
+  1. **Strict Multi-Tenant + User Scoping**: Every memory query, update, and `GET/DELETE /memories` call enforces `(company_id, user_id)` isolation.
+  2. **Pre-Persist PII Scrubbing**: All candidate memory facts pass through **Microsoft Presidio** *before* insertion into PostgreSQL so raw emails, SSNs, or card numbers never persist into long-term memory.
+  3. **Hard `external_widget` Write-Block**: Requests authenticated via `X-API-Key` (`source_channel == "external_widget"` or external anonymous bridges) run with `state["allow_memory_write"] = False`, preventing public visitors from poisoning tenant or user memory.
+- **Inline PII Vault (`pii_guard.py`)**: Before any prompt leaves the server to Cloud/Hybrid LLM APIs (OpenAI, Gemini, Groq), Microsoft Presidio scans for `EMAIL_ADDRESS`, `PHONE_NUMBER`, `CREDIT_CARD`, `US_SSN`, and `IBAN_CODE`, replacing them with deterministic placeholders (`<EMAIL_1>`) in `state["pii_map"]`. The Synthesizer restores authorized tokens only in the final local SSE output stream.
 
 ---
 
@@ -351,17 +411,18 @@ sequenceDiagram
 | **Auth & RBAC** | `users` | Tenant-scoped accounts (`company_id`, `email`, `password_hash` Argon2id, `role`). |
 | | `refresh_tokens` | Rotated SHA-256 refresh sessions (`user_id`, `token_hash`, `expires_at`, `revoked_at`). |
 | **Documents & RAG** | `documents` | Master file registry (`doc_id`, `company_id`, `status`, `is_private`, `ocr_status`, `num_pages`). |
-| | `document_pages` | Exact page boundaries & OCR text (`doc_id`, `page_number`, `text`, `image_id`). |
-| | `document_bm25_index` *(V2)* | Serialized sparse lexical term frequencies scoped by `company_id` & `doc_id`. |
+| | `document_pages` | Exact page boundaries, layout blocks & OCR text (`doc_id`, `page_number`, `layout_blocks`, `text`, `image_id`). |
+| | `document_chunks` *(V2+ P1)* | Contextual chunk registry (`chunk_id`, `doc_id`, `page_number`, `context_header`, `raw_text`, `block_type`) powering Admin Chunk Audit UI (`GET /documents/{id}/chunks`). |
+| | `document_bm25_index` *(V2)* | Serialized sparse lexical term frequencies over context-prefixed chunks scoped by `company_id` & `doc_id`. |
 | | `ingestion_jobs` | Postgres queue (`job_id`, `status`, `progress_pct`, `locked_by`, `heartbeat_at`). |
 | **Sources & SQL** | `data_sources` | External DBs, REST APIs, and spreadsheets (`source_id`, `source_type`, `discovered_schema`). |
 | | `source_credentials` | Fernet-encrypted JSON secrets (`source_id`, `scheme`, `secret`, `hint`). |
 | | `tabular_datasets` | Cleaned Parquet sheet registry (`dataset_id`, `table_name`, `parquet_path`, `columns`). |
 | | `source_aliases` | Business glossary synonyms (`source_id`, `table_or_operation`, `alias`, `description`). |
-| **V2 Agentic & Audit** | `chat_messages` | Persisted UI history (`session_id`, `role`, `content`, `route`, `sql`, `citations`). |
-| | `user_memories` *(V2)* | Scoped semantic user preferences (`user_id`, `company_id`, `fact_type`, `fact_text`). |
+| **V2+ Agentic & Audit** | `chat_messages` | Persisted UI history (`session_id`, `role`, `content`, `route`, `sql`, `citations`, `abstained`). |
+| | `user_memories` *(V2+ P0)* | Temporally versioned episodic preferences scoped by `(company_id, user_id)` (`fact_type`, `fact_text`, `valid_from`, `valid_to`, `superseded_by`, `source_session_id`). |
 | | `hitl_approvals` *(V2)* | LangGraph interrupt checkpoints (`action_id`, `thread_id`, `tool_name`, `payload`, `status`). |
-| | `eval_runs` *(V2)* | Automated RAGAS & SQL benchmark metrics (`run_id`, `faithfulness`, `sql_accuracy`). |
+| | `eval_runs` *(V2+ P1)* | Automated CI benchmark metrics (`run_id`, `faithfulness`, `context_precision`, `abstention_accuracy`, `stitching_pass_rate`, `longmemeval_score`, `sql_accuracy`). |
 | | `audit_logs` | Append-only immutable trail (`company_id`, `actor_email`, `action`, `resource_id`, `ip`). |
 
 ---
@@ -374,14 +435,14 @@ Every chunk emitted on `text/event-stream` follows the standard `event: <name>\n
 
 | Event Name | Payload Example | Frontend Behavior |
 | :--- | :--- | :--- |
-| `stage` | `{"stage": "searching_documents", "detail": "Reranking 25 candidates..."}` | Updates live status pill above the message bubble. |
+| `stage` | `{"stage": "searching_documents", "detail": "Reranking 25 contextual chunks..."}` (also `multihop_handoff`, `crag_verifying`) | Updates live status pill above the message bubble. |
 | `reasoning` *(V2)* | `{"node": "database_agent", "summary": "Fixed missing group-by column on retry 1", "duration_ms": 420}` | Appends step to collapsible **Thinking Trace** drawer. |
 | `token` | `{"text": "Total Q3 revenue "}` | Appends token incrementally to Markdown stream renderer. |
 | `sql` | `{"query": "SELECT region, SUM(amount) ...", "rows": [...], "row_count": 4}` | Renders collapsible SQL inspector & interactive data table. |
 | `chart_spec` *(V2)* | `{"type": "bar", "xKey": "region", "yKeys": ["total_revenue"], "data": [...]}` | Renders live Recharts visualization card inline. |
-| `citations` | `{"items": [{"doc_id": "a1b2", "filename": "policy.pdf", "page": 4, "image_id": "..."}]}` | Renders clickable source chips linking to `CitationPageModal`. |
+| `citations` | `{"items": [{"doc_id": "a1b2", "filename": "policy.pdf", "page": 4, "image_id": "...", "span_verified": true}]}` | Renders clickable source chips linking to `CitationPageModal`. |
 | `approval_request` *(V2)* | `{"action_id": "act_99", "tool": "jira_create_issue", "params": {"summary": "..."}}` | Renders interactive `[Approve & Execute]` / `[Reject]` card. |
-| `done` | `{"session_id": "sess_123", "agents_used": ["database"], "crag_score": 0.98}` | Finalizes stream, saves turn, enables follow-up input. |
+| `done` | `{"session_id": "sess_123", "agents_used": ["documents", "database"], "both_mode": "sequential", "crag_score": 0.98, "verified_claims": 4, "abstained": false}` | Finalizes stream, renders Calibrated Abstention callout if `abstained: true`, saves turn, enables follow-up input. |
 
 ### 5.2 Frontend React 18 Component Hierarchy
 
@@ -393,15 +454,16 @@ App.jsx
 │   ├── ChatWorkspace.jsx
 │   │   ├── MessageStream
 │   │   │   ├── StageIndicatorPill
-│   │   │   ├── ReasoningDrawer.jsx        (V2: Collapsible agent trace)
+│   │   │   ├── ReasoningDrawer.jsx        (V2+: Collapsible agent & multi-hop trace)
 │   │   │   ├── MarkdownRenderer.jsx       (Code blocks + Mermaid diagrams)
+│   │   │   ├── AbstentionCallout.jsx      (V2+ P0: Calibrated abstention notice when evidence is insufficient)
 │   │   │   ├── DynamicChartCanvas.jsx     (V2: Recharts auto-visualizer)
 │   │   │   ├── SqlInspectorTable.jsx      (Sortable rows + CSV export)
 │   │   │   ├── ApprovalCard.jsx           (V2: HITL action confirmation)
-│   │   │   └── CitationChips + PageModal  (Visual page-image preview)
+│   │   │   └── CitationChips + PageModal  (Clause-verified visual page-image preview)
 │   │   └── Composer (Text + File quick-attach + Voice mic toggle)
-│   ├── DocumentLibrary.jsx + IngestionQueueDrawer
-│   ├── IntegrationsAdmin.jsx (DB Connectors, REST APIs, MCP Servers, Aliases)
+│   ├── DocumentLibrary.jsx + IngestionQueueDrawer + ChunkAuditDrawer.jsx
+│   ├── IntegrationsAdmin.jsx (DB Connectors, REST APIs, MCP Servers, Workplace Channels, Aliases)
 │   ├── UsersAdmin.jsx & AuditAdmin.jsx
 │   └── CompaniesAdmin.jsx (Super Admin multi-tenant portal)
 ```
@@ -410,58 +472,63 @@ App.jsx
 
 ## 6. Complete Repository Directory Blueprint
 
-The structure below preserves the existing **V1 MinaIQ** layout and shows exact module placement for all **V2 NexusIQ** upgrades:
+The structure below preserves the existing **V1 MinaIQ** layout and shows exact module placement for all **V2+ NexusIQ** upgrades:
 
 ```text
 nexusiq/
-├── docker-compose.yml                # Dev: Postgres, Chroma/Qdrant, Ollama, Langfuse
+├── docker-compose.yml                # Dev: Postgres, Chroma/Qdrant, optional Ollama & Langfuse
 ├── docker-compose.prod.yml           # Prod: Nginx, API replicas, Worker pool, PG
 ├── backend/
 │   ├── alembic/                      # Versioned app_meta migrations
 │   └── app/
 │       ├── main.py                   # FastAPI entrypoint, security headers, lifespan
-│       ├── worker.py                 # Standalone SKIP LOCKED ingestion process
+│       ├── worker.py                 # Standalone SKIP LOCKED ingestion + periodic memory reflection worker
 │       ├── core/
-│       │   ├── config.py             # Pydantic settings (LLM_PROVIDER, encryption, limits)
+│       │   ├── config.py             # Pydantic settings (Cloud/Hybrid & Local LLM_PROVIDER, encryption, limits)
 │       │   ├── crypto.py             # Fernet APP_ENCRYPTION_KEY vault helpers
 │       │   ├── permissions.py        # 4-role RBAC dependency guards
 │       │   ├── security.py           # Argon2id + JWT + SHA-256 refresh helpers
 │       │   ├── rate_limit.py         # Sliding-window API key & auth throttling
-│       │   ├── pii_guard.py          # [V2] Microsoft Presidio anonymize/restore
+│       │   ├── pii_guard.py          # [V2] Microsoft Presidio anonymize/restore & pre-persist memory scrub
 │       │   └── tracing.py            # Langfuse + Prometheus observability
 │       ├── db/
-│       │   └── tables.py             # Control plane SQLAlchemy ORM models
+│       │   └── tables.py             # Control plane SQLAlchemy ORM models (incl. temporal user_memories)
 │       ├── api/routes/
 │       │   ├── auth.py, users.py, companies.py, api_keys.py, audit.py
 │       │   ├── documents.py, sources.py, health.py
 │       │   ├── chat.py               # /chat, /chat/stream, /chat/approve [V2]
-│       │   └── external_chat.py      # /external/chat widget endpoint
+│       │   ├── memories.py           # [V2+ P0] GET/DELETE /memories (scoped, blocked for external_widget)
+│       │   ├── external_chat.py      # /external/config, /external/chat, /external/chat/stream
+│       │   └── channels.py           # [V2+ P1] Slack, MS Teams & optional Telegram Bot bridge adapters
 │       ├── graph/
-│       │   ├── multi_agent_graph.py  # LangGraph NexusChatState & Supervisor
-│       │   ├── document_agent.py     # Hybrid RAG + Anchor + CRAG gate
-│       │   ├── database_agent.py     # Federated Text-to-SQL + Self-Heal + Charting
+│       │   ├── multi_agent_graph.py  # LangGraph NexusChatState, Supervisor, Sequential Multi-Hop
+│       │   ├── document_agent.py     # Contextual Hybrid RAG + Anchor + 3-Step CRAG gate
+│       │   ├── database_agent.py     # Federated Text-to-SQL + Self-Heal + hop_context + Charting
 │       │   ├── api_agent.py          # Declared REST + MCP Tool runner + HITL
-│       │   ├── reconciliation_agent.py # [V2] PDF-to-SQL cross-source diff engine
-│       │   └── handoff.py            # Cross-specialist fallback controller
+│       │   ├── reconciliation_agent.py # [V2] PDF-to-SQL parallel cross-source diff engine
+│       │   └── handoff.py            # Cross-specialist fallback & calibrated abstention trigger
 │       ├── services/
 │       │   ├── ingestion_worker.py, jobs.py, ocr_engine.py, page_extractor.py
+│       │   ├── layout_parser.py      # [V2+ P1] Layout-aware PDF tables/columns block extractor
 │       │   ├── chunker.py, embeddings.py, vector_store.py, anchor_detector.py
+│       │   ├── context_enricher.py   # [V2+ P0] Ingestion-time contextual chunk header prepender
 │       │   ├── hybrid_search.py      # [V2] BM25 + Dense RRF fusion
 │       │   ├── reranker.py           # [V2] Cross-Encoder (bge-reranker-large)
-│       │   ├── crag_evaluator.py     # [V2] Faithfulness & groundedness verifier
+│       │   ├── crag_evaluator.py     # [V2+ P0] 3-step claim-to-span, stitching guard & calibrated abstention
 │       │   ├── sql_safety.py, join_safety.py, value_grounding.py, schema_map.py
 │       │   ├── chart_generator.py    # [V2] Recharts JSON spec builder
-│       │   ├── memory_store.py       # [V2] Scoped episodic user memory extractor
+│       │   ├── memory_store.py       # [V2+ P0] Temporal episodic memory + VMG + reflection consolidation
 │       │   └── llm.py, language.py, audit.py, storage.py
 │       └── sources/
 │           ├── base.py, registry.py, sql_source.py, tabular_source.py, api_source.py
-│           └── mcp_client.py         # [V2] Model Context Protocol adapter
+│           └── mcp_client.py         # [V2+ P1] Model Context Protocol adapter (Drive, Slack, Jira, Notion, GitHub)
 └── frontend/src/
     ├── api.js, permissions.js, App.jsx, AppLayout.jsx
     ├── components/
     │   ├── ReasoningTrace.jsx        # [V2] Collapsible agent step inspector
     │   ├── DynamicChart.jsx          # [V2] Recharts bar/line/pie renderer
-    │   └── ApprovalCard.jsx          # [V2] Interactive HITL confirmation card
+    │   ├── ApprovalCard.jsx          # [V2] Interactive HITL confirmation card
+    │   └── ChunkAuditDrawer.jsx      # [V2+ P1] Admin chunk boundary & context header inspector
     └── pages/ (DocumentLibrary.jsx, IntegrationsAdmin.jsx, UsersAdmin.jsx, AuditAdmin.jsx, CompaniesAdmin.jsx)
 ```
 
@@ -488,16 +555,26 @@ flowchart LR
     APICluster -.->|"Async Traces"| Langfuse["Self-Hosted Langfuse + ClickHouse"]
 ```
 
-### Configuration Profiles: Free Local vs. Enterprise Cloud
+### Configuration Profiles: Cloud / Hybrid API (Default) vs. Free Offline Local vs. Enterprise Cluster
 
-| Subsystem | 100% Free Local Development Profile | Enterprise Production Cluster Profile |
-| :--- | :--- | :--- |
-| **LLM Engine** | `Ollama` (`qwen2.5:14b` or `llama3.3`) on local GPU | `OpenAI GPT-4o` / `Anthropic Claude 3.5 Sonnet` / `Groq` |
-| **Embeddings & Reranker** | Local CPU/GPU (`BAAI/bge-m3` + `bge-reranker-base`) | Dedicated GPU Inference Server (`vLLM` / `TEI`) or Cohere Rerank |
-| **OCR Engine** | Local `PyMuPDF` + `Tesseract OCR` | `PyMuPDF` + `Gemini Vision` / Azure Document Intelligence |
-| **Vector Store** | Embedded `ChromaDB` on local disk + `rank_bm25` | Clustered `Qdrant` with native sparse+dense hybrid indexing |
-| **Control Plane & Data** | Single Docker `PostgreSQL` + embedded `DuckDB` | Managed HA `PostgreSQL` + S3-backed Parquet `DuckDB` |
-| **Observability** | Structured JSON logs + Local Docker `Langfuse` | `Langfuse` Cloud / Enterprise + Prometheus + Grafana Alerts |
+| Subsystem | Cloud / Hybrid API Profile *(Default Dev & Runtime)* | 100% Free Offline Local Profile | Enterprise Production Cluster Profile |
+| :--- | :--- | :--- | :--- |
+| **LLM Engine** | `.env` adapter: **OpenAI** (`gpt-4o` / `gpt-4o-mini`), **Gemini** (`gemini-2.5-flash/pro`), or **Groq** (`llama-3.3-70b`) | `Ollama` (`qwen2.5:14b` or `llama3.3`) on local GPU | `OpenAI` / `Anthropic Claude` / `Gemini` via VPC private endpoints |
+| **Embeddings & Reranker** | Cloud embeddings (`text-embedding-3-small` / `gemini-embedding-001`) or local `BAAI/bge-m3` + local `bge-reranker-base` / Cohere Rerank | Local CPU/GPU (`BAAI/bge-m3` + `bge-reranker-base`) | Dedicated GPU Inference Server (`vLLM` / `TEI`) or Cohere Rerank |
+| **OCR Engine** | `PyMuPDF` layout parser + **Gemini Vision OCR** (Tesseract fallback) | Local `PyMuPDF` + `Tesseract OCR` | `PyMuPDF` + `Gemini Vision` / Azure Document Intelligence |
+| **Vector Store** | Embedded `ChromaDB` on local disk + `rank_bm25` | Embedded `ChromaDB` on local disk + `rank_bm25` | Clustered `Qdrant` with native sparse+dense hybrid indexing |
+| **Control Plane & Data** | Docker `PostgreSQL` (`app_meta`) + embedded `DuckDB` | Single Docker `PostgreSQL` + embedded `DuckDB` | Managed HA `PostgreSQL` + S3-backed Parquet `DuckDB` |
+| **PII & Observability** | Presidio PII scrub before cloud LLM calls + structured JSON logs + optional Langfuse | Structured JSON logs + Local Docker `Langfuse` | Presidio PII scrub + `Langfuse` Enterprise + Prometheus + Grafana |
+
+#### Cloud / Hybrid `.env` Provider Toggles (`backend/app/core/config.py`)
+```env
+RUNTIME_PROFILE=cloud_hybrid          # cloud_hybrid | local_offline | enterprise
+LLM_PROVIDER=openai                   # openai | gemini | groq | ollama
+EMBEDDING_PROVIDER=openai             # openai | gemini | bge_m3
+OCR_PROVIDER=gemini_vision            # gemini_vision | tesseract
+RERANKER_PROVIDER=bge_reranker        # bge_reranker | cohere | none
+PRESIDIO_ENABLED=true                 # Anonymize PII prior to third-party LLM calls
+```
 
 ---
 
@@ -508,13 +585,14 @@ To ensure any company can embed **NexusIQ** into any external website (WordPress
 ### 8.1 Current V1 Limitation vs. V2 Integration Upgrade
 In the V1 codebase (`backend/app/api/routes/external_chat.py`), `/external/chat` is limited to synchronous `run_document_agent()` calls with no session continuity, no SSE streaming, no embeddable UI bundle, and no remote branding/persona engine. V2 solves all four bottlenecks.
 
-### 8.2 Three-Mode Integration Patterns
+### 8.2 Four-Mode Integration & Workplace Channel Patterns
 
-| Integration Mode | Target Developer / Site | How It Works |
+| Integration Mode | Target Developer / Channel | How It Works |
 | :--- | :--- | :--- |
 | **Mode A: 1-Line Script Tag (Zero-Build Web Component)** | WordPress, Shopify, Webflow, Static HTML | `<script src="https://cdn.nexusiq.ai/widget.v2.js" data-key="mtl_live_..." async></script>` mounts a `<nexusiq-widget>` Custom Element inside an isolated **Shadow DOM** so host CSS never leaks into or breaks the chatbot UI. |
 | **Mode B: React / Next.js / Vue Package** | Modern SPA / SSR Web Apps | `npm install @nexusiq/react-widget` exposes `<NexusChatWidget apiKey="..." userContext={{tier: "pro"}} customComponents={{Chart: MyChart}} />` with full theme overrides and event callbacks. |
 | **Mode C: Headless REST + SSE API** | Custom Mobile Apps / Bespoke Portals | Teams build 100% custom UIs while consuming `GET /external/config` and `POST /external/chat/stream` directly with `X-API-Key` + `session_id`. |
+| **Mode D: Workplace Chat Channels (V2+ P1)** | Slack, Microsoft Teams, Telegram | Native Slack/Teams app adapters authenticate workspace users against tenant `company_id`; an optional zero-cost **Telegram Bot bridge** (serverless webhook) forwards verified bot updates directly to `POST /external/chat` using the tenant `X-API-Key` with zero extra infrastructure. |
 
 ### 8.3 Remote White-Label Customization Schema (`companies.config`)
 
@@ -577,11 +655,11 @@ sequenceDiagram
 
     Visitor->>Shadow: Clicks starter prompt or types message
     Shadow->>Edge: POST /external/chat/stream (message, session_id, user_context)
-    Edge->>Graph: Invoke Supervisor constrained to agent_scope.allowed_routes
+    Edge->>Graph: Invoke Supervisor constrained to agent_scope.allowed_routes (allow_memory_write = False)
     loop Real-Time SSE
-        Graph-->>Shadow: event: stage / token / citations / chart_spec
+        Graph-->>Shadow: event: stage / token / citations / chart_spec / done (abstained)
     end
-    Note over Graph,Edge: If confidence < threshold -> fire webhooks.on_human_escalation
+    Note over Graph,Edge: VMG Rule: external_widget never writes to user_memories. If abstained or confidence < threshold -> fire webhooks.on_human_escalation
 ```
 
 ### 8.5 Developer Extensibility (Plugin & Adapter Architecture)

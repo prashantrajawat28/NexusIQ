@@ -1,0 +1,34 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# Local runtime data planes (ChromaDB, DuckDB Parquet, uploads)
+data/
+*.duckdb
+*.duckdb.wal
+*.sqlite
+*.sqlite3
+
+# Frontend (future sprints)
+node_modules/
+frontend/dist/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
