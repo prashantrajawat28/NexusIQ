@@ -7,6 +7,8 @@ visual citation inspection.
 
 from __future__ import annotations
 
+import re
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,6 +17,51 @@ from app.services.ocr_engine import ocr_image_bytes
 from app.services.storage import save_page_image
 
 _MIN_NATIVE_PDF_CHARS = 30
+_PAGE_NUM_RE = re.compile(r"^(?:page\s*)?\d+(?:\s*(?:of|/)\s*\d+)?$", re.IGNORECASE)
+
+
+def _normalize_margin_line(line: str) -> str:
+    return re.sub(r"\s+", " ", line.strip()).lower()
+
+
+def strip_repeating_headers_footers(raw_pages: list[str]) -> list[str]:
+    """Remove repeating PDF letterheads, addresses, CINs, and page-number footers.
+
+    When a document has 3+ pages, any short line appearing in the top or bottom
+    margin of >=60% of pages is treated as boilerplate and stripped before chunking.
+    """
+    if len(raw_pages) < 3:
+        return raw_pages
+
+    margin_counts: Counter[str] = Counter()
+    split_pages: list[list[str]] = []
+    for text in raw_pages:
+        lines = text.splitlines()
+        split_pages.append(lines)
+        non_empty = [ln.strip() for ln in lines if ln.strip()]
+        margin_lines = set()
+        for ln in non_empty[:5] + non_empty[-6:]:
+            if len(ln) <= 160:
+                margin_lines.add(_normalize_margin_line(ln))
+        for norm in margin_lines:
+            margin_counts[norm] += 1
+
+    threshold = max(3, int(len(raw_pages) * 0.6))
+    repeating = {norm for norm, count in margin_counts.items() if count >= threshold}
+    if not repeating:
+        return raw_pages
+
+    cleaned_pages: list[str] = []
+    for lines in split_pages:
+        kept: list[str] = []
+        for ln in lines:
+            stripped = ln.strip()
+            norm = _normalize_margin_line(stripped)
+            if stripped and (norm in repeating or _PAGE_NUM_RE.match(stripped)):
+                continue
+            kept.append(ln)
+        cleaned_pages.append("\n".join(kept).strip())
+    return cleaned_pages
 
 
 @dataclass(frozen=True)
@@ -79,10 +126,9 @@ def _extract_pdf(
 ) -> tuple[list[ExtractedPage], str]:
     import fitz  # PyMuPDF
 
-    pages: list[ExtractedPage] = []
+    raw_records: list[tuple[int, str, str, str]] = []
     native_count = 0
     ocr_count = 0
-    active_heading = ""
 
     with fitz.open(file_path) as pdf:
         for idx, page in enumerate(pdf, start=1):
@@ -112,16 +158,22 @@ def _extract_pdf(
             else:
                 native_count += 1
 
-            active_heading = detect_section_heading(final_text, fallback=active_heading)
-            pages.append(
-                ExtractedPage(
-                    page_number=idx,
-                    source_type=source_type,
-                    section_heading=active_heading,
-                    text=final_text,
-                    image_id=image_id,
-                )
+            raw_records.append((idx, source_type, final_text, image_id))
+
+    cleaned_texts = strip_repeating_headers_footers([r[2] for r in raw_records])
+    pages: list[ExtractedPage] = []
+    active_heading = ""
+    for (idx, source_type, _orig, image_id), cleaned_text in zip(raw_records, cleaned_texts, strict=True):
+        active_heading = detect_section_heading(cleaned_text, fallback=active_heading)
+        pages.append(
+            ExtractedPage(
+                page_number=idx,
+                source_type=source_type,
+                section_heading=active_heading,
+                text=cleaned_text,
+                image_id=image_id,
             )
+        )
 
     if ocr_count > 0 and native_count > 0:
         ocr_status = "hybrid"

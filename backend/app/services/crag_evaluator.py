@@ -61,6 +61,15 @@ _CAUSAL_RE = re.compile(
     r"\b(because|caused by|therefore|as a result|due to|leads to|compared to|higher than|lower than)\b",
     re.IGNORECASE,
 )
+_REFUSAL_RE = re.compile(
+    r"\b("
+    r"do(?:es)?\s+not\s+(?:contain|include|mention|specify|provide|cover)\s+(?:any\s+)?(?:information|details|rules|procedures|data|records)"
+    r"|no\s+(?:information|details|mention|records|data)\s+(?:regarding|about|on|for|found)"
+    r"|not\s+(?:mentioned|covered|specified|included|found)\s+in\s+the\s+(?:provided|uploaded|available)"
+    r"|cannot\s+(?:find|answer|determine)\s+(?:this|that|any\s+information)"
+    r")\b",
+    re.IGNORECASE,
+)
 
 
 def _content_tokens(text: str) -> set[str]:
@@ -104,7 +113,20 @@ def evaluate_groundedness(
             "claim_spans": [],
             "stitching_flags": [],
             "abstained": True,
-            "abstention_reason": "No supporting document chunks or SQL rows were retrieved.",
+            "abstention_reason": "No matching documents or spreadsheets were found for this question.",
+        }
+
+    # Refusal-aware check: if the LLM itself states the uploaded files do not contain the answer,
+    # trigger clean abstention so irrelevant source chips and false 'Verified' badges are suppressed.
+    first_sentence = (candidate_answer.strip().split("\n", 1)[0] or "").strip()
+    if _REFUSAL_RE.search(first_sentence):
+        return {
+            "grounded": False,
+            "score": 0.0,
+            "claim_spans": [],
+            "stitching_flags": [],
+            "abstained": True,
+            "abstention_reason": first_sentence[:280],
         }
 
     # Check whether the retrieved document chunks actually have lexical relevance to the question
@@ -234,7 +256,7 @@ def evaluate_groundedness(
             reason = stitching_flags[0]
         else:
             reason = (
-                f"Groundedness score {overall_score:.2f} is below required threshold {min_score:.2f}."
+                "I couldn't find verified information about this in your uploaded documents or connected spreadsheets."
             )
 
     return {

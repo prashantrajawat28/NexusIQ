@@ -10,6 +10,8 @@ import {
   FileText,
   Globe,
   Mic,
+  Sparkles,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   streamChat,
@@ -17,6 +19,7 @@ import {
   deleteMemory,
   approveHitlAction,
   uploadDocument,
+  isDemoMode,
 } from '../api';
 import ReasoningTrace from '../components/ReasoningTrace';
 import SqlInspectorTable from '../components/SqlInspectorTable';
@@ -24,39 +27,68 @@ import AbstentionCallout from '../components/AbstentionCallout';
 import ApprovalCard from '../components/ApprovalCard';
 import CitationPageModal from '../components/CitationPageModal';
 
-const SUGGESTED_PROMPTS = [
+const DEMO_PROMPTS = [
   'Find the late-delivery fee in our vendor contract and calculate Q3 penalties',
   'Draft a bug ticket for the Q3 billing discrepancy',
   'What is our 2029 Mars revenue forecast? (Test "Not Found" safety)',
 ];
 
+const LIVE_PROMPTS = [
+  'Summarize the key rules in my uploaded document',
+  'What are the main limits, caps, or deadlines mentioned?',
+  'How many sick leaves can I take without a medical certificate?',
+];
+
+function renderInline(text) {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**')) {
+      return (
+        <strong key={idx} className="font-semibold text-[#0F172A]">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`')) {
+      return (
+        <code
+          key={idx}
+          className="rounded bg-[#F1F5F9] px-1.5 py-0.5 font-mono text-[13px] text-[#0F172A]"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
 function renderSimpleMarkdown(text) {
   if (!text) return null;
-  const paragraphs = text.split('\n\n');
-  return paragraphs.map((para, pIdx) => {
-    const parts = para.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  const blocks = text.split(/\n\n+/);
+  return blocks.map((block, bIdx) => {
+    const lines = block
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const isList = lines.length > 0 && lines.every((l) => /^[-•*]\s+/.test(l));
+    if (isList) {
+      return (
+        <ul key={bIdx} className="mb-3 list-disc space-y-1.5 pl-5 text-[15px] leading-[24px] text-[#0F172A] last:mb-0">
+          {lines.map((line, lIdx) => (
+            <li key={lIdx}>{renderInline(line.replace(/^[-•*]\s+/, ''))}</li>
+          ))}
+        </ul>
+      );
+    }
     return (
-      <p key={pIdx} className="mb-2.5 text-[15px] leading-[24px] text-[#0F172A] last:mb-0">
-        {parts.map((part, idx) => {
-          if (part.startsWith('**') && part.endsWith('**')) {
-            return (
-              <strong key={idx} className="font-semibold text-[#0F172A]">
-                {part.slice(2, -2)}
-              </strong>
-            );
-          }
-          if (part.startsWith('`') && part.endsWith('`')) {
-            return (
-              <code
-                key={idx}
-                className="rounded bg-[#F1F5F9] px-1.5 py-0.5 font-mono text-[13px] text-[#0F172A]"
-              >
-                {part.slice(1, -1)}
-              </code>
-            );
-          }
-          return <React.Fragment key={idx}>{part}</React.Fragment>;
-        })}
+      <p key={bIdx} className="mb-2.5 text-[15px] leading-[24px] text-[#0F172A] last:mb-0">
+        {lines.map((line, lIdx) => (
+          <React.Fragment key={lIdx}>
+            {lIdx > 0 && <br />}
+            {renderInline(line)}
+          </React.Fragment>
+        ))}
       </p>
     );
   });
@@ -142,6 +174,12 @@ export default function ChatWorkspace({ user, onNavigate }) {
         routeLabel: null,
         cragScore: null,
         ttftMs: null,
+        llmProvider: null,
+        llmModel: null,
+        usedLiveLlm: null,
+        ragUsed: false,
+        ragChunkCount: 0,
+        fallbackReason: null,
       },
     ]);
 
@@ -212,6 +250,13 @@ export default function ChatWorkspace({ user, onNavigate }) {
               abstained: Boolean(payload.abstained),
               abstentionReason: payload.abstention_reason || null,
               ttftMs: payload.ttft_ms || 410,
+              llmProvider: payload.llm_provider || null,
+              llmModel: payload.llm_model || null,
+              usedLiveLlm:
+                typeof payload.used_live_llm === 'boolean' ? payload.used_live_llm : null,
+              ragUsed: Boolean(payload.rag_used),
+              ragChunkCount: Number(payload.rag_chunk_count || 0),
+              fallbackReason: payload.fallback_reason || null,
             }));
           }
         },
@@ -292,12 +337,34 @@ export default function ChatWorkspace({ user, onNavigate }) {
                         {msg.routeLabel && msg.routeLabel !== 'Ready' && (
                           <span className="rounded-full border border-[#E2E8F0] bg-[#F1F5F9] px-2.5 py-0.5 text-[12px] font-medium text-[#0F172A]">
                             {msg.routeLabel.includes('BOTH')
-                              ? 'Checked Docs + Data'
+                              ? `RAG + SQL${msg.ragChunkCount ? ` · ${msg.ragChunkCount} chunks` : ''}`
                               : msg.routeLabel.includes('DOC')
-                              ? 'Checked Documents'
+                              ? `RAG · ${msg.ragChunkCount || msg.citations?.length || 0} chunks`
                               : msg.routeLabel.includes('DATA')
                               ? 'Checked Spreadsheets'
-                              : msg.routeLabel}
+                              : 'Direct Reply'}
+                          </span>
+                        )}
+                        {!msg.isStreaming && msg.usedLiveLlm === true && msg.llmModel && (
+                          <span
+                            title={`Answered live by ${msg.llmProvider} (${msg.llmModel})`}
+                            className="inline-flex items-center gap-1 rounded-full border border-[#2563EB]/20 bg-[#2563EB]/10 px-2.5 py-0.5 text-[12px] font-medium text-[#1D4ED8]"
+                          >
+                            <Sparkles className="h-3 w-3" />
+                            <span>
+                              {msg.llmProvider === 'gemini'
+                                ? `Gemini · ${msg.llmModel}`
+                                : `${msg.llmProvider} · ${msg.llmModel}`}
+                            </span>
+                          </span>
+                        )}
+                        {!msg.isStreaming && msg.usedLiveLlm === false && msg.routeLabel !== 'Ready' && (
+                          <span
+                            title={msg.fallbackReason || 'Answered using offline grounded fallback'}
+                            className="inline-flex items-center gap-1 rounded-full border border-[#F59E0B]/30 bg-[#FEF3C7] px-2.5 py-0.5 text-[12px] font-medium text-[#92400E]"
+                          >
+                            <AlertTriangle className="h-3 w-3" />
+                            <span>Offline Fallback</span>
                           </span>
                         )}
                         {msg.isStreaming && msg.liveStage && (
@@ -320,6 +387,16 @@ export default function ChatWorkspace({ user, onNavigate }) {
                       )}
                     </div>
 
+                    {/* Fallback Notice Banner (if live API failed) */}
+                    {!msg.isStreaming && msg.usedLiveLlm === false && msg.fallbackReason && !msg.abstained && (
+                      <div className="mb-3 flex items-start gap-2 rounded-sm border border-[#F59E0B]/30 bg-[#FEF3C7]/60 px-3 py-2 text-[12px] text-[#92400E]">
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          <strong>Live AI unavailable:</strong> {msg.fallbackReason}. Showing matching excerpts directly from your document.
+                        </span>
+                      </div>
+                    )}
+
                     {/* Prose or Calibrated Abstention */}
                     {msg.abstained ? (
                       <AbstentionCallout reason={msg.abstentionReason} onNavigate={onNavigate} />
@@ -335,11 +412,11 @@ export default function ChatWorkspace({ user, onNavigate }) {
                             key={`${cit.doc_id}-${cit.page}-${idx}`}
                             type="button"
                             onClick={() => setActiveCitation(cit)}
-                            className="inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1 font-mono text-[12px] text-[#0F172A] transition-colors hover:border-[#2563EB] hover:bg-[#FFFFFF]"
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1 text-[12px] font-medium text-[#0F172A] transition-colors hover:border-[#2563EB] hover:bg-[#FFFFFF]"
                           >
                             <FileText className="h-3.5 w-3.5 text-[#2563EB]" />
                             <span>
-                              Source {idx + 1}: {cit.filename} · p.{cit.page}
+                              {cit.filename} · Page {cit.page}
                             </span>
                             {cit.span_verified && (
                               <CheckCircle2 className="h-3.5 w-3.5 text-[#059669]" />
@@ -369,6 +446,14 @@ export default function ChatWorkspace({ user, onNavigate }) {
                       steps={msg.reasoningSteps}
                       isStreaming={msg.isStreaming}
                       liveStage={msg.liveStage}
+                      telemetry={{
+                        llmProvider: msg.llmProvider,
+                        llmModel: msg.llmModel,
+                        usedLiveLlm: msg.usedLiveLlm,
+                        ragUsed: msg.ragUsed,
+                        ragChunkCount: msg.ragChunkCount,
+                        fallbackReason: msg.fallbackReason,
+                      }}
                     />
                   </article>
                 );
@@ -382,7 +467,7 @@ export default function ChatWorkspace({ user, onNavigate }) {
             <div className="mx-auto max-w-4xl">
               {/* Quick Prompt Chips */}
               <div className="mb-2.5 flex flex-wrap items-center gap-2">
-                {SUGGESTED_PROMPTS.map((prompt, idx) => (
+                {(isDemoMode() ? DEMO_PROMPTS : LIVE_PROMPTS).map((prompt, idx) => (
                   <button
                     key={idx}
                     type="button"
@@ -425,7 +510,7 @@ export default function ChatWorkspace({ user, onNavigate }) {
                   type="text"
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
-                  placeholder="Ask across PDFs, ERP SQL, spreadsheets, or MCP tools..."
+                  placeholder="Ask a question about your documents or spreadsheets..."
                   className="nx-input h-10 flex-1"
                 />
                 <button

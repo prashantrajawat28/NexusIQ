@@ -25,13 +25,29 @@ class PreparedChunk:
     uploaded_by_user_id: int | None
 
 
+def _clean_tail_overlap(text: str, overlap_chars: int) -> str:
+    """Take up to `overlap_chars` from the end of `text` without cutting mid-word."""
+    if overlap_chars <= 0 or not text:
+        return ""
+    if len(text) <= overlap_chars:
+        return text.strip()
+    start = len(text) - overlap_chars
+    # If we landed inside a word, advance past the partial word to the next whitespace
+    if start > 0 and not text[start - 1].isspace() and not text[start].isspace():
+        next_ws = start
+        while next_ws < len(text) and not text[next_ws].isspace():
+            next_ws += 1
+        start = next_ws
+    return text[start:].strip()
+
+
 def split_text_with_overlap(
     text: str,
     *,
     max_chars: int = 1800,
     overlap_chars: int = 250,
 ) -> list[str]:
-    """Split text along paragraph boundaries first, then character windows with overlap."""
+    """Split text along paragraph boundaries first, then word-safe character windows."""
     cleaned = text.strip()
     if not cleaned:
         return []
@@ -47,12 +63,26 @@ def split_text_with_overlap(
             if current:
                 chunks.append(current)
                 current = ""
-            # Sliding window over a very long paragraph
-            step = max(1, max_chars - overlap_chars)
-            for start in range(0, len(para), step):
-                piece = para[start : start + max_chars].strip()
+            # Word-boundary sliding window over a very long paragraph
+            start = 0
+            n = len(para)
+            while start < n:
+                end = min(n, start + max_chars)
+                if end < n and not para[end].isspace():
+                    back = para.rfind(" ", start, end)
+                    if back > start + max_chars // 2:
+                        end = back
+                piece = para[start:end].strip()
                 if piece:
                     chunks.append(piece)
+                if end >= n:
+                    break
+                next_start = max(start + 1, end - overlap_chars)
+                if next_start > 0 and not para[next_start - 1].isspace() and not para[next_start].isspace():
+                    ws = para.find(" ", next_start, end)
+                    if ws != -1:
+                        next_start = ws + 1
+                start = next_start
             continue
 
         candidate = f"{current}\n\n{para}".strip() if current else para
@@ -61,7 +91,7 @@ def split_text_with_overlap(
         else:
             if current:
                 chunks.append(current)
-            tail = current[-overlap_chars:].strip() if overlap_chars > 0 and current else ""
+            tail = _clean_tail_overlap(current, overlap_chars) if current else ""
             current = f"{tail}\n\n{para}".strip() if tail else para
 
     if current:

@@ -33,7 +33,7 @@ def _ocr_with_gemini_vision(*, image_bytes: bytes, api_key: str, model: str) -> 
     b64 = base64.b64encode(image_bytes).decode("ascii")
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{model}:generateContent?key={api_key}"
+        f"{model}:generateContent"
     )
     payload = {
         "contents": [
@@ -52,7 +52,11 @@ def _ocr_with_gemini_vision(*, image_bytes: bytes, api_key: str, model: str) -> 
     }
     try:
         with httpx.Client(timeout=45.0) as client:
-            resp = client.post(url, json=payload)
+            resp = client.post(
+                url,
+                headers={"x-goog-api-key": api_key},
+                json=payload,
+            )
             resp.raise_for_status()
             data = resp.json()
         candidates = data.get("candidates") or []

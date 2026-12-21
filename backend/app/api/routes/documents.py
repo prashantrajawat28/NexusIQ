@@ -5,8 +5,18 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    status,
+)
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
@@ -31,6 +41,7 @@ from app.db.tables import Document, DocumentChunk, DocumentPage, IngestionJob, U
 from app.services.audit import extract_client_ip, record_audit_event
 from app.services.embeddings import get_embedder
 from app.services.jobs import enqueue_ingestion_job
+from app.services.page_highlighter import render_highlighted_page_png
 from app.services.storage import (
     delete_document_files,
     resolve_page_image_path,
@@ -260,20 +271,39 @@ def cancel_ingestion_job(
 @router.get("/page-image/{image_id}")
 def get_page_image(
     image_id: str,
+    highlight: str | None = Query(default=None, max_length=600),
     actor: User = Depends(require_view_documents),
     db: Session = Depends(get_db),
-) -> FileResponse:
-    """Serve a tenant-verified PDF page thumbnail PNG for visual citation preview."""
-    page = db.scalar(
-        select(DocumentPage)
+) -> Response:
+    """Serve a tenant-verified PDF page PNG, optionally highlighting the cited answer span."""
+    row = db.execute(
+        select(DocumentPage, Document)
         .join(Document, Document.doc_id == DocumentPage.doc_id)
         .where(
             DocumentPage.image_id == image_id,
             *_visible_doc_filter(actor),
         )
-    )
-    if page is None:
+    ).first()
+    if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Page image not found.")
+
+    page, doc = row
+    if highlight and highlight.strip() and doc.storage_path:
+        rendered = render_highlighted_page_png(
+            pdf_path=Path(doc.storage_path),
+            page_number=page.page_number,
+            highlight_text=highlight.strip(),
+        )
+        if rendered is not None:
+            png_bytes, match_count = rendered
+            return Response(
+                content=png_bytes,
+                media_type="image/png",
+                headers={
+                    "X-Highlight-Matches": str(match_count),
+                    "Cache-Control": "no-store",
+                },
+            )
 
     img_path = resolve_page_image_path(company_id=actor.company_id, image_id=image_id)
     if img_path is None:

@@ -25,11 +25,13 @@ from app.api.routes import (
     users,
 )
 from app.core.config import Settings, get_settings
+from app.core.logging import configure_logging, request_id_var
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Application factory so tests and production boot with isolated configs."""
     cfg = settings or get_settings()
+    configure_logging()
 
     app = FastAPI(
         title=cfg.app_name,
@@ -54,8 +56,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> Response:
         request_id = request.headers.get("x-request-id") or uuid.uuid4().hex
         request.state.request_id = request_id
-
-        response = await call_next(request)
+        token = request_id_var.set(request_id)
+        try:
+            response = await call_next(request)
+        finally:
+            request_id_var.reset(token)
         response.headers["X-Request-ID"] = request_id
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"

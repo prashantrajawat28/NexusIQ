@@ -1,7 +1,12 @@
 import React, { useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronRight, Loader2, Terminal } from 'lucide-react';
 
-export default function ReasoningTrace({ steps = [], isStreaming = false, liveStage = null }) {
+export default function ReasoningTrace({
+  steps = [],
+  isStreaming = false,
+  liveStage = null,
+  telemetry = null,
+}) {
   const [expanded, setExpanded] = useState(false);
 
   if (steps.length === 0 && !isStreaming) return null;
@@ -46,6 +51,29 @@ export default function ReasoningTrace({ steps = [], isStreaming = false, liveSt
 
       {expanded && (
         <div className="divide-y divide-[#1E293B] border-t border-[#1E293B]">
+          {telemetry && (telemetry.llmModel || telemetry.ragUsed) && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 bg-[#1E293B]/45 px-3.5 py-2 font-mono text-[12px]">
+              <span className="text-[#94A3B8]">
+                Engine:{' '}
+                <strong className={telemetry.usedLiveLlm ? 'text-[#34D399]' : 'text-[#FBBF24]'}>
+                  {telemetry.usedLiveLlm
+                    ? `${telemetry.llmProvider} (${telemetry.llmModel})`
+                    : 'Offline Fallback'}
+                </strong>
+              </span>
+              <span className="text-[#94A3B8]">
+                RAG:{' '}
+                <strong className="text-[#38BDF8]">
+                  {telemetry.ragUsed
+                    ? `Yes (${telemetry.ragChunkCount || 0} chunks)`
+                    : 'No'}
+                </strong>
+              </span>
+              {telemetry.fallbackReason && !telemetry.usedLiveLlm && (
+                <span className="text-[#FBBF24]">Reason: {telemetry.fallbackReason}</span>
+              )}
+            </div>
+          )}
           {steps.map((step, idx) => (
             <div
               key={`${step.node}-${idx}`}

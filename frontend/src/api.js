@@ -493,6 +493,36 @@ export function getPageImageUrl(imageId) {
   return `${API_BASE}/documents/page-image/${encodeURIComponent(imageId)}`;
 }
 
+export async function fetchPageImageBlobUrl(imageId, highlightText = '', retryOn401 = true) {
+  if (!imageId || demoMode) return { url: null, highlightMatches: 0 };
+  const reqHeaders = {};
+  if (accessToken) {
+    reqHeaders.Authorization = `Bearer ${accessToken}`;
+  }
+  const params = new URLSearchParams();
+  if (highlightText && highlightText.trim()) {
+    params.set('highlight', highlightText.trim().slice(0, 500));
+  }
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  const res = await fetch(`${API_BASE}/documents/page-image/${encodeURIComponent(imageId)}${qs}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: reqHeaders,
+  });
+  if (res.status === 401 && retryOn401) {
+    const refreshed = await silentRefresh();
+    if (refreshed && refreshed.access_token) {
+      return fetchPageImageBlobUrl(imageId, highlightText, false);
+    }
+  }
+  if (!res.ok) {
+    throw new Error(`Could not load page preview (HTTP ${res.status})`);
+  }
+  const highlightMatches = Number(res.headers.get('X-Highlight-Matches') || 0);
+  const blob = await res.blob();
+  return { url: URL.createObjectURL(blob), highlightMatches };
+}
+
 // ---------------------------------------------------------------------------
 // Data Sources & Business Glossary API
 // ---------------------------------------------------------------------------

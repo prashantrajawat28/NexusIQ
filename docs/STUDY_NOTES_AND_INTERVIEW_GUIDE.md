@@ -456,3 +456,51 @@ stateDiagram-v2
 
 2. **Q: How did you keep the frontend visually clean and avoid generic "AI-generated UI" clutter?**
    > **A:** We enforced a written design specification (`DESIGN.md` v2.0): 90–95% neutral architectural slate, max 2-box nesting via flat `1px divide-y` rows, high-contrast `#0F172A` dark terminal surfaces strictly for technical artifacts (SQL, traces, SHA-256 keys, embed code), `tabular-nums` on every latency/metric, and zero decorative emojis or infinite spinners on completed steps.
+
+
+---
+
+## Part 8: Production Polish, AI Observability & Visual Grounding (Real-World Lessons)
+
+When we tested NexusIQ live with a real 8-page PDF (`MINATL_Leave_Policy_1_.pdf`) and a live Google Gemini API key, we encountered **6 real-world production engineering challenges** that separate a toy demo from a real enterprise AI product.
+
+### 8.1 Dynamic Model Auto-Discovery & Fallback Chain (`backend/app/services/llm.py`, `embeddings.py`)
+- **The Problem:** Cloud AI providers deprecate model names regularly (e.g., `gemini-2.5-flash` returned `404 Not Found` on our API key). Hardcoding model names causes sudden production outages.
+- **Our Solution (Resilient Model Routing):**
+  1. Before calling Gemini, NexusIQ queries `GET /v1beta/models` (using the `x-goog-api-key` header — never a `?key=` query param that leaks secrets into logs) and caches the active model list for **1 hour**.
+  2. `select_best_gemini_model()` checks if the configured model is active; if not, it automatically selects the highest-priority live text Flash model (e.g., `gemini-3.1-flash-lite` → `gemini-flash-latest` → `gemini-3.5-flash`) while excluding non-text models (`imagen`, `tts`, `audio`, `embedding`).
+  3. If a live request hits `404` (retired) or `429` (rate limit), it refreshes the cache once and automatically retries the next available model before ever falling back to offline mode.
+
+### 8.2 AI Observability & Secret-Safe Structured Logging (`backend/app/core/logging.py`)
+- **The Problem:** Silent fallbacks are dangerous in AI apps — users see messy answers and developers don't know whether the LLM API ran, which model answered, or whether RAG retrieved chunks.
+- **Our Solution:**
+  - **Backend Logging:** Every request gets a correlation ID (`X-Request-ID`) stored in Python `contextvars.ContextVar`, so every log line (`RAG search completed`, `Gemini call succeeded`, `fallback warning`) can be traced end-to-end. `sanitize_error()` strips any `?key=...` secrets before logging.
+  - **Frontend Telemetry Badges:** The SSE `done` event streams `llm_provider`, `llm_model`, `used_live_llm`, `rag_used`, `rag_chunk_count`, `fallback_reason`, and real `ttft_ms`. The UI shows clear pills (`RAG · 6 chunks`, `Gemini · gemini-3.1-flash-lite`, or an amber `Offline Fallback` banner with the exact reason).
+
+### 8.3 Authenticated PDF Previews & Visual Citation Highlighting (`page_highlighter.py`, `CitationPageModal.jsx`)
+- **Why `<img src="/api/documents/page-image/...">` returned `401 Unauthorized`:**
+  - Browser `<img>` tags do **not** attach `Authorization: Bearer <jwt>` headers stored in JavaScript memory.
+  - **Fix:** `fetchPageImageBlobUrl()` fetches the PNG using `fetch()` with the Bearer token (plus silent `/auth/refresh` retry on `401`), converts it to a `Blob`, creates an in-memory `URL.createObjectURL(blob)`, and calls `URL.revokeObjectURL()` on close to prevent memory leaks.
+- **Visual Answer Highlighting with PyMuPDF (`fitz`):**
+  - After Gemini generates the answer, `_select_highlight_excerpt()` scores sentences on the cited page against the answer + question (boosting matching numbers like `2`) to pick the exact 1–2 proof sentences.
+  - `GET /documents/page-image/{image_id}?highlight=...` uses PyMuPDF's `page.search_for()` (with an overlapping 5-word window fallback for line-wrapped sentences) to locate exact `(x0, y0, x1, y1)` bounding boxes, draws translucent yellow highlight rectangles via `page.draw_rect()`, and streams back the highlighted PNG with `X-Highlight-Matches` header.
+
+### 8.4 Clean PDF Extraction & Word-Boundary Chunking (`page_extractor.py`, `chunker.py`)
+- **Repeating Header/Footer Stripping:** On 3+ page PDFs, any short line appearing in the top/bottom margins of ≥60% of pages (company letterhead, CIN number, registered address, phone, page numbers) is stripped automatically before chunking so boilerplate never pollutes vector embeddings.
+- **Word-Boundary Overlap Snapping:** `_clean_tail_overlap()` snaps chunk overlap windows to whole-word boundaries so chunks never start mid-word (e.g., `ng manager...`).
+
+### 8.5 Refusal-Aware CRAG (`crag_evaluator.py`)
+- **The Subtle Bug We Caught Live:** When asked about billing tickets against a Leave Policy PDF, Gemini honestly replied: *"The provided policy documents do not contain information regarding bug tickets... available documentation is strictly limited to Employee Leave Policy (Page 1)."* A purely lexical overlap verifier saw `"Employee Leave Policy"` and `"Page 1"` in the PDF and falsely marked the refusal as `Verified · 67%` with 5 irrelevant source chips!
+- **Our Fix:** Added a refusal-intent check (`_REFUSAL_RE`) on the opening sentence of the candidate answer so honest "not found" responses trigger **Calibrated Abstention** (`Not Found in Your Files`) and suppress irrelevant source chips.
+
+### 8.6 Bonus Interview Questions (Part 8)
+29. **Q: What happens in your RAG app if Google/OpenAI deprecates the model ID in your `.env`?**
+    > **A:** NexusIQ uses dynamic model discovery (`GET /v1beta/models` cached with a 1-hour TTL) and a priority fallback chain. If the configured model is missing or returns `404`/`429`, it automatically selects the best active text Flash model and retries without downtime.
+30. **Q: Why did `<img src="/api/documents/page-image/...">` fail with `401 Unauthorized` even when the user was logged in, and how did you fix it?**
+    > **A:** Our access JWT lives in JS memory (not a cookie) to prevent CSRF/XSS theft, and native browser `<img>` tags cannot send custom `Authorization: Bearer` headers. We fixed it by fetching the image via authenticated `fetch()`, rendering it via `URL.createObjectURL(blob)`, and revoking the object URL on unmount.
+31. **Q: How do you draw yellow highlights directly on a cited PDF page image when sentences wrap across lines?**
+    > **A:** We score sentences on the cited page against the generated answer + question, pass the top proof sentence to PyMuPDF (`page.search_for()`), fall back to overlapping 5-word windows if line breaks split the string, draw translucent highlight rects over the matched bounding boxes, and return the highlighted PNG.
+32. **Q: Why can a naive token-overlap CRAG verifier falsely mark an LLM refusal as "Verified"?**
+    > **A:** Because when an LLM honestly says *"The Employee Leave Policy does not cover billing"*, the entity *"Employee Leave Policy"* exists in the PDF, producing high token overlap. Combining claim verification with refusal-intent detection ensures honest "not found" answers cleanly abstain and hide irrelevant citations.
+33. **Q: How do you stop repeating PDF headers and footers (company address, CIN, page numbers) from polluting your RAG chunks?**
+    > **A:** During extraction, we inspect the top and bottom margins across all pages of a multi-page PDF. Any short line appearing on ≥60% of pages is classified as boilerplate and stripped prior to chunking and embedding.

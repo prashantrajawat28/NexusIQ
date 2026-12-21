@@ -29,6 +29,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
+from app.core.logging import sanitize_error
 from app.db.tables import DataSource, Document, TabularDataset
 from app.services.chart_generator import build_chart_spec
 from app.services.crag_evaluator import ABSTENTION_MESSAGE, evaluate_groundedness
@@ -116,6 +117,13 @@ class NexusChatState(TypedDict, total=False):
     api_request: str | None
     api_rows: list[dict[str, Any]]
     agents_used: list[str]
+    llm_provider: str
+    llm_model: str
+    used_live_llm: bool
+    rag_used: bool
+    rag_chunk_count: int
+    fallback_reason: str | None
+    turn_started_at: float
     on_event: Callable[[str, dict[str, Any]], None] | None
 
 
@@ -433,21 +441,89 @@ def _format_sql_summary(
     return " ".join(lines)
 
 
+_STOPWORDS = frozenset(
+    {
+        "the", "and", "for", "that", "with", "this", "from", "are", "was", "were",
+        "can", "will", "may", "shall", "have", "has", "had", "not", "but", "you",
+        "your", "our", "their", "its", "any", "all", "into", "about", "what", "how",
+        "many", "much", "take", "give", "giving", "page", "document", "policy",
+    }
+)
+
+
+def _select_highlight_excerpt(chunk_text: str, answer_text: str, question_text: str) -> str:
+    """Pick the 1-2 sentences inside `chunk_text` that best match the answer & question."""
+    raw = chunk_text.strip()
+    if raw.startswith(("[Document:", "[Doc:")) and "]" in raw:
+        raw = raw.split("]", 1)[1].strip()
+    if not raw:
+        return ""
+
+    # Split into clean candidate sentences/bullet clauses
+    segments = [
+        re.sub(r"\s+", " ", seg).strip(" -•*\t\r\n")
+        for seg in re.split(r"(?:\n+|•|(?<=[.!?])\s+)", raw)
+    ]
+    candidates = [s for s in segments if len(s) >= 18]
+    if not candidates:
+        return raw[:240]
+
+    target_tokens = {
+        tok
+        for tok in _WORD_RE.findall(f"{answer_text} {question_text}".lower())
+        if len(tok) >= 2 and tok not in _STOPWORDS
+    }
+    numeric_tokens = {tok for tok in target_tokens if tok.isdigit()}
+
+    scored: list[tuple[float, int, str]] = []
+    for idx, seg in enumerate(candidates):
+        seg_tokens = set(_WORD_RE.findall(seg.lower()))
+        overlap = len(seg_tokens & target_tokens)
+        num_bonus = 2.0 * len(seg_tokens & numeric_tokens)
+        # Penalize boilerplate-looking contact lines
+        penalty = 3.0 if any(k in seg.lower() for k in ("cin:", "reg add", "contact no", "email :")) else 0.0
+        score = overlap + num_bonus - penalty
+        scored.append((score, -idx, seg))
+
+    scored.sort(reverse=True)
+    top = [seg for sc, _i, seg in scored[:2] if sc > 0]
+    if not top:
+        return candidates[0][:240]
+    return " ".join(top)[:380]
+
+
+def _deduplicate_citations(citations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep at most one citation chip per unique (doc_id, page), preferring highest score."""
+    seen: dict[tuple[Any, Any], dict[str, Any]] = {}
+    order: list[tuple[Any, Any]] = []
+    for cit in citations:
+        key = (cit.get("doc_id"), cit.get("page"))
+        if key not in seen:
+            seen[key] = dict(cit)
+            order.append(key)
+        else:
+            prev_score = float(seen[key].get("score") or 0.0)
+            curr_score = float(cit.get("score") or 0.0)
+            if curr_score > prev_score:
+                seen[key] = dict(cit)
+    return [seen[k] for k in order]
+
+
 def _format_doc_summary(chunks: list[dict[str, Any]]) -> str:
     if not chunks:
         return ""
     parts: list[str] = []
     for ch in chunks[:3]:
         raw = str(ch.get("text", "")).strip()
-        # Strip leading [Doc: ...] context header when building clean prose
-        if raw.startswith("[Doc:") and "]" in raw:
+        # Strip leading [Document: ...] or [Doc: ...] context header when building clean prose
+        if raw.startswith(("[Document:", "[Doc:")) and "]" in raw:
             raw = raw.split("]", 1)[1].strip()
         fname = ch.get("filename", "document")
         page = ch.get("page_number", 1)
-        snippet = raw[:360].strip()
+        snippet = raw[:320].strip()
         if snippet:
-            parts.append(f"According to {fname} (page {page}): {snippet}")
-    return " ".join(parts)
+            parts.append(f"**{fname} (Page {page}):** {snippet}")
+    return "\n\n".join(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -615,33 +691,76 @@ def build_multi_agent_graph(
         if facts_block:
             sys_prompt += f"\n\n[USER_PREFERENCES]\n{facts_block}"
 
-        answer = llm.complete(system_prompt=sys_prompt, user_prompt=q, temperature=0.2)
+        used_live_llm = False
+        fallback_reason: str | None = None
+        if llm.is_live:
+            try:
+                answer = llm.complete(system_prompt=sys_prompt, user_prompt=q, temperature=0.2)
+                used_live_llm = True
+            except (httpx.HTTPError, KeyError, ValueError) as exc:
+                fallback_reason = sanitize_error(exc)
+                _LOGGER.warning("Live LLM conversation failed; using offline fallback: %s", fallback_reason)
+                answer = (
+                    "Hello! I am NexusIQ, your multi-agent enterprise assistant. "
+                    "I can search your uploaded documents, run guarded SQL analytics, "
+                    "or combine both in multi-hop workflows."
+                )
+        else:
+            answer = llm.complete(system_prompt=sys_prompt, user_prompt=q, temperature=0.2)
+
         agents_used = list(state.get("agents_used") or [])
         if "conversation" not in agents_used:
             agents_used.append("conversation")
 
+        engine_note = (
+            f"{llm.provider_name} ({llm.model_name})"
+            if used_live_llm
+            else "offline fallback"
+        )
         trace = _append_reasoning(
             state,
             node="conversation_node",
-            summary="Generated direct conversational response.",
+            summary=f"Generated direct conversational response via {engine_note}.",
             started_at=t0,
+            metadata={
+                "llm_provider": llm.provider_name if used_live_llm else "offline_fallback",
+                "llm_model": llm.model_name if used_live_llm else "deterministic-local",
+                "used_live_llm": used_live_llm,
+                "fallback_reason": fallback_reason,
+            },
         )
         return {
             "answer": answer,
             "abstained": False,
             "citations": [],
             "agents_used": agents_used,
+            "llm_provider": llm.provider_name if used_live_llm else "offline_fallback",
+            "llm_model": llm.model_name if used_live_llm else "deterministic-local",
+            "used_live_llm": used_live_llm,
+            "rag_used": False,
+            "rag_chunk_count": 0,
+            "fallback_reason": fallback_reason,
             "crag_verdict": {"grounded": True, "score": 1.0, "abstained": False, "claim_spans": [], "stitching_flags": []},
             "reasoning_trace": trace,
         }
 
     # --- Helper for Document Retrieval ---
-    def _run_document_retrieval(state: NexusChatState) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
+    def _run_document_retrieval(
+        state: NexusChatState,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str, dict[str, Any]]:
         q = state.get("document_question") or state.get("anonymized_question") or state.get("question", "")
         ready_doc_ids = _load_ready_doc_ids(db, state["company_id"], state.get("user_id"))
         if not ready_doc_ids:
-            return [], [], ""
+            return [], [], "", {
+                "llm_provider": "offline_fallback",
+                "llm_model": "deterministic-local",
+                "used_live_llm": False,
+                "rag_used": False,
+                "rag_chunk_count": 0,
+                "fallback_reason": None,
+            }
 
+        t_rag = time.perf_counter()
         q_vec = embedder.embed_query(q)
         hits = vs.query_chunks(
             query_embedding=q_vec,
@@ -650,8 +769,10 @@ def build_multi_agent_graph(
             top_k=6,
             allowed_doc_ids=ready_doc_ids,
         )
+        rag_ms = round((time.perf_counter() - t_rag) * 1000.0, 1)
+
         chunks_dicts: list[dict[str, Any]] = []
-        citations: list[dict[str, Any]] = []
+        raw_citations: list[dict[str, Any]] = []
         for h in hits:
             chunks_dicts.append(
                 {
@@ -666,57 +787,130 @@ def build_multi_agent_graph(
                     "score": h.score,
                 }
             )
-            citations.append(
+            raw_citations.append(
                 {
                     "doc_id": h.doc_id,
                     "filename": h.filename,
                     "page": h.page_number,
                     "section_heading": h.section_heading,
+                    "context_header": h.context_header,
                     "image_id": h.image_id,
                     "score": h.score,
                     "span_verified": False,
                 }
             )
 
+        citations = _deduplicate_citations(raw_citations)
+        top_doc = chunks_dicts[0]["filename"] if chunks_dicts else "none"
+        _LOGGER.info(
+            "RAG search completed: chunks_found=%d unique_pages=%d top_doc='%s' latency_ms=%.1f",
+            len(chunks_dicts),
+            len(citations),
+            top_doc,
+            rag_ms,
+        )
+
         summary = _format_doc_summary(chunks_dicts)
+        used_live_llm = False
+        fallback_reason: str | None = None
+
         if llm.is_live and chunks_dicts:
-            context_text = "\n\n".join(c["text"] for c in chunks_dicts[:4])
+            context_text = "\n\n".join(c["text"] for c in chunks_dicts[:5])
             try:
                 summary = llm.complete(
                     system_prompt=(
-                        "Answer ONLY using the provided enterprise document excerpts. "
-                        "Cite filename and page number. If evidence is insufficient, say so."
+                        "You are NexusIQ, a clear and helpful company AI assistant. "
+                        "Answer the user's question in simple, everyday English using ONLY "
+                        "the provided document excerpts.\n"
+                        "STRICT FORMAT:\n"
+                        "1. Start with a single direct 1-sentence answer putting the key number, rule, or decision in **bold**.\n"
+                        "2. Follow with a blank line and 2-4 short bullet points (`- ...`) covering the key conditions or exceptions.\n"
+                        "3. Cite the page cleanly in parentheses like (Page 3).\n"
+                        "4. NEVER copy raw company letterheads, CIN numbers, addresses, phone numbers, or messy OCR footers.\n"
+                        "5. If the excerpts do NOT directly answer the exact question (for example, the user asks about "
+                        "'without approval' when the policy only mentions 'without a medical certificate'), state clearly "
+                        "in sentence 1 what the policy does NOT specify, then briefly share the closest related rule."
                     ),
-                    user_prompt=f"Context:\n{context_text}\n\nQuestion: {q}",
+                    user_prompt=f"Document Excerpts:\n{context_text}\n\nUser Question: {q}",
                     temperature=0.0,
                 )
+                used_live_llm = True
+                _LOGGER.info(
+                    "LLM document synthesis succeeded: provider=%s model=%s",
+                    llm.provider_name,
+                    llm.model_name,
+                )
             except (httpx.HTTPError, KeyError, ValueError) as exc:
-                _LOGGER.warning("Live LLM document synthesis failed; using grounded fallback: %s", exc)
+                fallback_reason = sanitize_error(exc)
+                _LOGGER.warning(
+                    "Live LLM document synthesis failed (provider=%s model=%s); using offline fallback: %s",
+                    llm.provider_name,
+                    llm.model_name,
+                    fallback_reason,
+                )
+        elif not llm.is_live:
+            fallback_reason = "No live LLM API key configured (offline mode)"
 
-        return chunks_dicts, citations, summary
+        # Attach best-matching answer sentence per citation so the PDF preview highlights it!
+        best_text_by_page: dict[tuple[Any, Any], list[str]] = {}
+        for ch in chunks_dicts:
+            key = (ch.get("doc_id"), ch.get("page_number"))
+            best_text_by_page.setdefault(key, []).append(str(ch.get("text", "")))
+        for cit in citations:
+            key = (cit.get("doc_id"), cit.get("page"))
+            combined_page_chunks = "\n".join(best_text_by_page.get(key, []))
+            excerpt = _select_highlight_excerpt(combined_page_chunks, summary, q)
+            cit["excerpt"] = excerpt
+            cit["highlight_text"] = excerpt
+
+        llm_meta = {
+            "llm_provider": llm.provider_name if used_live_llm else "offline_fallback",
+            "llm_model": llm.model_name if used_live_llm else "deterministic-local",
+            "used_live_llm": used_live_llm,
+            "rag_used": bool(chunks_dicts),
+            "rag_chunk_count": len(chunks_dicts),
+            "fallback_reason": fallback_reason,
+        }
+        return chunks_dicts, citations, summary, llm_meta
 
     # --- Node 4: Document Agent ---
     def document_agent(state: NexusChatState) -> dict[str, Any]:
         t0 = time.perf_counter()
-        _emit(state, "stage", {"stage": "searching_documents", "detail": "Searching contextual document chunks..."})
+        _emit(state, "stage", {"stage": "searching_documents", "detail": "Searching uploaded documents (RAG)..."})
 
-        chunks, citations, summary = _run_document_retrieval(state)
+        chunks, citations, summary, llm_meta = _run_document_retrieval(state)
         agents_used = list(state.get("agents_used") or [])
         if "documents" not in agents_used:
             agents_used.append("documents")
 
+        unique_docs = len({c.get("doc_id") for c in chunks})
+        if llm_meta["used_live_llm"]:
+            step_summary = (
+                f"RAG retrieved {len(chunks)} chunk(s) from {unique_docs} document(s); "
+                f"answer written by {llm_meta['llm_provider']} ({llm_meta['llm_model']})."
+            )
+        elif chunks:
+            reason_note = f" ({llm_meta['fallback_reason']})" if llm_meta.get("fallback_reason") else ""
+            step_summary = (
+                f"RAG retrieved {len(chunks)} chunk(s) from {unique_docs} document(s); "
+                f"used offline fallback{reason_note}."
+            )
+        else:
+            step_summary = "RAG search found 0 matching document chunks."
+
         trace = _append_reasoning(
             state,
             node="document_agent",
-            summary=f"Retrieved {len(chunks)} contextual chunk(s) from ChromaDB.",
+            summary=step_summary,
             started_at=t0,
-            metadata={"chunk_count": len(chunks)},
+            metadata={"chunk_count": len(chunks), **llm_meta},
         )
         return {
             "document_result": {"chunks": chunks, "summary": summary},
             "citations": citations,
             "answer": summary,
             "agents_used": agents_used,
+            **llm_meta,
             "reasoning_trace": trace,
         }
 
@@ -858,7 +1052,7 @@ def build_multi_agent_graph(
         )
 
         # Hop 1: Retrieve policy chunks and extract structured hop_context
-        chunks, citations, doc_summary = _run_document_retrieval(state)
+        chunks, citations, doc_summary, llm_meta = _run_document_retrieval(state)
         hop_ctx = _extract_hop_params(chunks)
 
         # Hop 2: Execute parameterized SQL using hop_context
@@ -870,7 +1064,7 @@ def build_multi_agent_graph(
                 agents_used.append(name)
 
         combined_parts = [p for p in (doc_summary, db_res.get("summary", "")) if p]
-        combined_answer = " ".join(combined_parts)
+        combined_answer = "\n\n".join(combined_parts)
 
         trace = _append_reasoning(
             state,
@@ -880,7 +1074,7 @@ def build_multi_agent_graph(
                 f"Hop 2 returned {len(db_res['rows'])} SQL row(s)."
             ),
             started_at=t0,
-            metadata={"hop_context": hop_ctx, "row_count": len(db_res["rows"])},
+            metadata={"hop_context": hop_ctx, "row_count": len(db_res["rows"]), **llm_meta},
         )
         return {
             "hop_context": hop_ctx,
@@ -894,6 +1088,7 @@ def build_multi_agent_graph(
             "sql_error_history": db_res["error_history"],
             "answer": combined_answer,
             "agents_used": agents_used,
+            **llm_meta,
             "reasoning_trace": trace,
         }
 
@@ -905,7 +1100,7 @@ def build_multi_agent_graph(
             "stage",
             {"stage": "reconciling", "detail": "Reconciling document extractions against SQL tables..."},
         )
-        chunks, citations, doc_summary = _run_document_retrieval(state)
+        chunks, citations, doc_summary, llm_meta = _run_document_retrieval(state)
         db_res = _run_database_execution(state, {})
 
         agents_used = list(state.get("agents_used") or [])
@@ -913,12 +1108,13 @@ def build_multi_agent_graph(
             if name not in agents_used:
                 agents_used.append(name)
 
-        combined = " ".join(p for p in (doc_summary, db_res.get("summary", "")) if p)
+        combined = "\n\n".join(p for p in (doc_summary, db_res.get("summary", "")) if p)
         trace = _append_reasoning(
             state,
             node="reconciliation_parallel",
             summary=f"Compared {len(chunks)} document chunk(s) with {len(db_res['rows'])} SQL row(s).",
             started_at=t0,
+            metadata=llm_meta,
         )
         return {
             "document_result": {"chunks": chunks, "summary": doc_summary},
@@ -930,6 +1126,7 @@ def build_multi_agent_graph(
             "chart_spec": db_res["chart_spec"],
             "answer": combined,
             "agents_used": agents_used,
+            **llm_meta,
             "reasoning_trace": trace,
         }
 
@@ -1065,6 +1262,8 @@ def build_multi_agent_graph(
             summary="Restored PII locally and streamed final response.",
             started_at=t0,
         )
+        started_at = state.get("turn_started_at")
+        elapsed_ms = round((time.perf_counter() - started_at) * 1000.0, 1) if started_at else 0.0
         _emit(
             state,
             "done",
@@ -1076,7 +1275,15 @@ def build_multi_agent_graph(
                 "crag_score": verdict.get("score", 1.0),
                 "verified_claims": verified_claims,
                 "abstained": bool(state.get("abstained", False)),
+                "abstention_reason": verdict.get("abstention_reason"),
                 "hop_context": state.get("hop_context") or {},
+                "llm_provider": state.get("llm_provider", "offline_fallback"),
+                "llm_model": state.get("llm_model", "deterministic-local"),
+                "used_live_llm": bool(state.get("used_live_llm", False)),
+                "rag_used": bool(state.get("rag_used", False)),
+                "rag_chunk_count": int(state.get("rag_chunk_count", 0)),
+                "fallback_reason": state.get("fallback_reason"),
+                "ttft_ms": elapsed_ms,
             },
         )
         return {
@@ -1177,6 +1384,7 @@ def run_multi_agent_turn(
         "source_channel": source_channel,
         "allow_memory_write": effective_allow_memory_write,
         "question": question,
+        "turn_started_at": time.perf_counter(),
         "on_event": on_event,
     }
     if allowed_routes is not None:

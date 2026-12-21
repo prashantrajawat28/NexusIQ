@@ -1,7 +1,8 @@
 """Embedding provider adapter (Cloud OpenAI / Gemini + Local Hash Fallback).
 
 Turns text chunks and user queries into normalized dense float vectors so
-ChromaDB can rank passages by semantic similarity.
+ChromaDB can rank passages by semantic similarity. For Gemini, uses dynamic
+model discovery so deprecated embedding models auto-upgrade cleanly.
 """
 
 from __future__ import annotations
@@ -14,8 +15,15 @@ from typing import Protocol
 import httpx
 
 from app.core.config import Settings, get_settings
+from app.services.llm import discover_gemini_models, select_best_gemini_model
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
+
+_GEMINI_EMBED_PRIORITY: tuple[str, ...] = (
+    "gemini-embedding-001",
+    "text-embedding-004",
+    "embedding-001",
+)
 
 
 class EmbeddingProviderProtocol(Protocol):
@@ -89,19 +97,35 @@ class OpenAIEmbedder:
 
 
 class GeminiEmbedder:
-    """Cloud Gemini Embeddings adapter (`:embedContent`)."""
+    """Cloud Gemini Embeddings adapter (`:embedContent`) with auto-discovery."""
 
     def __init__(self, *, api_key: str, model: str) -> None:
         self._api_key = api_key
-        self._model = model
+        self._model = model.strip().removeprefix("models/")
+
+    def _resolve_model(self) -> str:
+        available = discover_gemini_models(self._api_key, method="embedContent")
+        if available:
+            self._model = select_best_gemini_model(
+                self._model,
+                available,
+                priority_order=_GEMINI_EMBED_PRIORITY,
+                exclude_tokens=(),
+            )
+        return self._model
 
     def _embed_one(self, text: str) -> list[float]:
+        model_id = self._resolve_model()
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{self._model}:embedContent?key={self._api_key}"
+            f"{model_id}:embedContent"
         )
         with httpx.Client(timeout=45.0) as client:
-            resp = client.post(url, json={"content": {"parts": [{"text": text}]}})
+            resp = client.post(
+                url,
+                headers={"x-goog-api-key": self._api_key},
+                json={"content": {"parts": [{"text": text}]}},
+            )
             resp.raise_for_status()
             return list(resp.json()["embedding"]["values"])
 
