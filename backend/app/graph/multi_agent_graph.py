@@ -196,6 +196,18 @@ _SQL_KEYWORDS = frozenset(
         "penalties",
         "rows",
         "top",
+        "most",
+        "highest",
+        "lowest",
+        "least",
+        "max",
+        "min",
+        "maximum",
+        "minimum",
+        "rank",
+        "ranking",
+        "department",
+        "departments",
         "metric",
         "metrics",
     }
@@ -727,15 +739,48 @@ def build_multi_agent_graph(
         has_sql = bool(datasets)
 
         table_or_col_hit = False
+        col_subtokens: set[str] = set()
         for ds in datasets:
             if ds.table_name.lower() in q_lower:
                 table_or_col_hit = True
                 break
+            for part in ds.table_name.lower().split("_"):
+                if len(part) >= 4:
+                    col_subtokens.add(part)
             for col in ds.columns or []:
                 cname = str(col.get("name", "")).lower()
                 if cname and cname in q_tokens:
                     table_or_col_hit = True
                     break
+                for part in cname.split("_"):
+                    if len(part) >= 4:
+                        col_subtokens.add(part)
+
+        # Match natural-language questions like "which employee took the most casual leaves?"
+        if (
+            not table_or_col_hit
+            and col_subtokens
+            and len(q_tokens & col_subtokens) >= 2
+            and any(
+                k in q_tokens
+                for k in (
+                    "most",
+                    "highest",
+                    "lowest",
+                    "least",
+                    "top",
+                    "who",
+                    "total",
+                    "sum",
+                    "average",
+                    "avg",
+                    "count",
+                    "chart",
+                    "department",
+                )
+            )
+        ):
+            table_or_col_hit = True
 
         doc_hit = bool(q_tokens & _DOC_KEYWORDS)
         sql_hit = table_or_col_hit or bool(q_tokens & _SQL_KEYWORDS)
