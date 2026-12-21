@@ -49,14 +49,14 @@ export default function GovernancePage() {
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-[#E2E8F0] bg-[#FFFFFF] px-6">
-        <div className="flex items-center gap-3">
+      <header className="flex min-h-[56px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#FFFFFF] px-6 py-2.5">
+        <div className="flex flex-wrap items-center gap-3">
           <h1 className="font-display text-[18px] font-semibold tracking-[-0.015em] text-[#0F172A]">
-            Multi-Tenant Governance, API Keys &amp; Audit Ledger
+            Team, Workspaces &amp; Security Log
           </h1>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-0.5 font-mono text-[12px] text-[#059669]">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-0.5 text-[12px] font-medium text-[#059669]">
             <ShieldCheck className="h-3.5 w-3.5" />
-            <span>Append-Only Compliance Trail</span>
+            <span>Tamper-Proof Activity Log</span>
           </span>
         </div>
       </header>
@@ -71,7 +71,7 @@ export default function GovernancePage() {
                 <div className="flex items-center gap-2">
                   <Building2 className="h-4 w-4 text-[#2563EB]" />
                   <h2 className="font-display text-[15px] font-semibold text-[#0F172A]">
-                    Active Tenants &amp; CORS Origins
+                    Company Workspaces &amp; Allowed Websites
                   </h2>
                 </div>
                 <span className="font-mono text-[12px] text-[#64748B] nx-tabular">
@@ -117,11 +117,11 @@ export default function GovernancePage() {
                 <div className="flex items-center gap-2">
                   <KeyRound className="h-4 w-4 text-[#2563EB]" />
                   <h2 className="font-display text-[15px] font-semibold text-[#0F172A]">
-                    Widget API Keys (SHA-256 Hashed)
+                    Website Widget Keys
                   </h2>
                 </div>
-                <span className="font-mono text-[12px] text-[#64748B]">
-                  Sliding-Window Rate Limit
+                <span className="text-[12px] text-[#64748B]">
+                  Rate-limited &amp; hashed
                 </span>
               </div>
 

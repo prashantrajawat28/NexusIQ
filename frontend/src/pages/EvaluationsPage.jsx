@@ -3,39 +3,39 @@ import { CheckCircle2, AlertTriangle, ShieldAlert } from 'lucide-react';
 
 const EVAL_KPIS = [
   {
-    label: 'RAGAS Faithfulness',
-    value: '0.974',
-    target: '>= 0.95',
+    label: 'Answer Accuracy',
+    value: '97.4%',
+    target: 'Target >= 95%',
     status: 'pass',
   },
   {
-    label: 'Context Precision@6',
-    value: '0.892',
-    target: '>= 0.85',
+    label: 'Source Relevance',
+    value: '89.2%',
+    target: 'Target >= 85%',
     status: 'pass',
   },
   {
-    label: 'Abstention & Stitching Guard',
+    label: 'Honest "Not Found" Rate',
     value: '96.8%',
-    target: '>= 95.0%',
+    target: 'Target >= 95%',
     status: 'pass',
   },
   {
-    label: 'LongMemEval 5-Axis',
+    label: 'Memory Consistency',
     value: '92.4%',
-    target: '>= 90.0%',
+    target: 'Target >= 90%',
     status: 'pass',
   },
   {
-    label: 'Self-Healed SQL Rate',
+    label: 'Auto-Fixed Queries',
     value: '98.1%',
-    target: '3-retry max',
+    target: 'Up to 3 retries',
     status: 'pass',
   },
   {
-    label: 'AST Guard Blocks',
+    label: 'Unsafe Queries Blocked',
     value: '14',
-    target: '0 escapes',
+    target: '0 allowed',
     status: 'pass',
   },
 ];
@@ -86,18 +86,18 @@ const RECONCILIATION_ROWS = [
 export default function EvaluationsPage() {
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-[#E2E8F0] bg-[#FFFFFF] px-6">
-        <div className="flex items-center gap-3">
+      <header className="flex min-h-[56px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] bg-[#FFFFFF] px-6 py-2.5">
+        <div className="flex flex-wrap items-center gap-3">
           <h1 className="font-display text-[18px] font-semibold tracking-[-0.015em] text-[#0F172A]">
-            Cross-Source Reconciliation &amp; CI Evaluation Suite
+            Accuracy Checks &amp; Invoice Audit
           </h1>
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#10B981]/10 px-2.5 py-0.5 font-mono text-[12px] text-[#059669]">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#10B981]/10 px-2.5 py-0.5 text-[12px] font-medium text-[#059669]">
             <CheckCircle2 className="h-3.5 w-3.5" />
-            <span>CI Run #eval_2026_12_21 Passed</span>
+            <span>All Quality Checks Passed</span>
           </span>
         </div>
-        <span className="font-mono text-[12px] text-[#64748B]">
-          DuckDB Ephemeral Diff · Zero LLM Arithmetic
+        <span className="text-[12px] text-[#64748B]">
+          Exact database math · Zero AI guessing
         </span>
       </header>
 
@@ -124,12 +124,11 @@ export default function EvaluationsPage() {
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] px-4 py-3">
               <div>
                 <h2 className="font-display text-[15px] font-semibold text-[#0F172A]">
-                  PDF Invoice vs. PostgreSQL `purchase_orders` Reconciliation Diff
+                  PDF Invoices vs. Purchase Orders Comparison
                 </h2>
                 <p className="text-[12px] text-[#64748B]">
-                  Mode A Parallel Reconciliation: OCR-extracted JSON staged in DuckDB{' '}
-                  <code className="font-mono text-[#0F172A]">temp_doc_extractions</code> joined
-                  against ERP SQL.
+                  Automatically compares billed totals from uploaded PDF invoices against your
+                  purchase order records to flag overcharges or undercharges.
                 </p>
               </div>
               <span className="font-mono text-[12px] text-[#475569] nx-tabular">
