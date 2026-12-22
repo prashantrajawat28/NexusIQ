@@ -20,6 +20,8 @@
         'bot-name',
         'welcome-message',
         'primary-color',
+        'avatar-url',
+        'default-open',
         'demo-mode',
         'inline-preview',
       ];
@@ -28,13 +30,18 @@
     constructor() {
       super();
       this.attachShadow({ mode: 'open' });
-      this._open = true;
+      this._open = null;
       this._messages = [];
       this._streaming = false;
       this._sessionId = 'ext_' + Math.random().toString(36).slice(2, 10);
     }
 
     connectedCallback() {
+      if (this._open === null) {
+        const inlinePreview = this.getAttribute('inline-preview') === 'true';
+        const defaultOpen = this.getAttribute('default-open') === 'true';
+        this._open = inlinePreview || defaultOpen;
+      }
       this._ensureWelcome();
       this.render();
     }
@@ -166,7 +173,24 @@
     render() {
       const botName = this.getAttribute('bot-name') || 'NexusIQ Assistant';
       const primary = this.getAttribute('primary-color') || '#2563EB';
+      const avatarUrl = (this.getAttribute('avatar-url') || '').trim();
       const inlinePreview = this.getAttribute('inline-preview') === 'true';
+
+      const sparkIconSvg = `
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M12 2L14.6 9.4L22 12L14.6 14.6L12 22L9.4 14.6L2 12L9.4 9.4L12 2Z" fill="currentColor"/>
+        </svg>
+      `;
+      const launcherIconSvg = `
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+          <path d="M12 6.5L13.2 9.8L16.5 11L13.2 12.2L12 15.5L10.8 12.2L7.5 11L10.8 9.8L12 6.5Z" fill="currentColor"/>
+        </svg>
+      `;
+      const safeAvatarUrl = /^https?:\/\//i.test(avatarUrl) ? avatarUrl.replace(/"/g, '&quot;') : '';
+      const avatarMarkup = safeAvatarUrl
+        ? `<img src="${safeAvatarUrl}" alt="${botName}" />`
+        : sparkIconSvg;
 
       this.shadowRoot.innerHTML = `
         <style>
@@ -209,13 +233,36 @@
           .brand {
             display: flex;
             align-items: center;
-            gap: 8px;
+            gap: 10px;
           }
-          .dot {
-            width: 10px;
-            height: 10px;
-            border-radius: 9999px;
+          .avatar {
+            position: relative;
+            width: 32px;
+            height: 32px;
+            border-radius: 8px;
             background: var(--nx-primary);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            color: #FFFFFF;
+            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+          }
+          .avatar img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            border-radius: 8px;
+          }
+          .online-dot {
+            position: absolute;
+            right: -2px;
+            bottom: -2px;
+            width: 9px;
+            height: 9px;
+            border-radius: 9999px;
+            background: #10B981;
+            border: 2px solid #0F172A;
           }
           .title {
             font-size: 14px;
@@ -223,8 +270,27 @@
           }
           .badge {
             font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-            font-size: 12px;
+            font-size: 11px;
             color: #34D399;
+          }
+          .typing {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 3px 2px;
+          }
+          .typing span {
+            width: 6px;
+            height: 6px;
+            border-radius: 9999px;
+            background: #94A3B8;
+            animation: nxBounce 1.2s infinite ease-in-out;
+          }
+          .typing span:nth-child(2) { animation-delay: 0.16s; }
+          .typing span:nth-child(3) { animation-delay: 0.32s; }
+          @keyframes nxBounce {
+            0%, 80%, 100% { transform: scale(0.7); opacity: 0.45; }
+            40% { transform: scale(1); opacity: 1; }
           }
           .toggle-btn {
             min-width: 44px;
@@ -310,17 +376,33 @@
             cursor: pointer;
           }
           .launcher {
-            min-width: 48px;
-            min-height: 48px;
-            padding: 0 16px;
+            position: relative;
+            width: 56px;
+            height: 56px;
             border-radius: 9999px;
-            border: 1px solid #CBD5E1;
+            border: 2px solid rgba(255, 255, 255, 0.2);
             background: var(--nx-primary);
             color: #FFFFFF;
-            font-size: 13px;
-            font-weight: 600;
             cursor: pointer;
-            box-shadow: 0 8px 24px -4px rgba(15, 23, 42, 0.16);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 10px 28px -4px rgba(15, 23, 42, 0.28);
+            transition: transform 150ms ease, box-shadow 150ms ease;
+          }
+          .launcher:hover {
+            transform: translateY(-2px) scale(1.04);
+            box-shadow: 0 14px 32px -4px rgba(15, 23, 42, 0.34);
+          }
+          .launcher-dot {
+            position: absolute;
+            top: 2px;
+            right: 2px;
+            width: 12px;
+            height: 12px;
+            border-radius: 9999px;
+            background: #10B981;
+            border: 2px solid #FFFFFF;
           }
           @media (prefers-reduced-motion: reduce) {
             *, *::before, *::after {
@@ -335,7 +417,10 @@
           <div class="panel" role="region" aria-label="${botName}">
             <div class="header">
               <div class="brand">
-                <span class="dot"></span>
+                <div class="avatar">
+                  ${avatarMarkup}
+                  <span class="online-dot" aria-hidden="true"></span>
+                </div>
                 <div>
                   <div class="title">${botName}</div>
                   <div class="badge">Powered by NexusIQ · Verified Answers</div>
@@ -345,10 +430,12 @@
             </div>
             <div class="messages" id="nx-messages">
               ${this._messages
-                .map(
-                  (m) =>
-                    `<div class="msg ${m.role}">${this._formatMessage(m.text)}</div>`
-                )
+                .map((m) => {
+                  if (m.role === 'assistant' && !m.text && this._streaming) {
+                    return `<div class="msg assistant" aria-label="Thinking"><span class="typing"><span></span><span></span><span></span></span></div>`;
+                  }
+                  return `<div class="msg ${m.role}">${this._formatMessage(m.text)}</div>`;
+                })
                 .join('')}
             </div>
             <form class="composer" id="nx-form">
@@ -356,7 +443,7 @@
               <button type="submit" id="nx-send">Send</button>
             </form>
           </div>`
-            : `<button type="button" class="launcher" id="nx-open">${botName}</button>`
+            : `<button type="button" class="launcher" id="nx-open" aria-label="Open ${botName}" title="${botName}">${launcherIconSvg}<span class="launcher-dot" aria-hidden="true"></span></button>`
         }
       `;
 

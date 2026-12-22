@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { getVisibleNavItems, ROLE_LABELS } from '../permissions';
+import NexusLogo from './NexusLogo';
 
 const ICON_MAP = {
   chat: MessageSquareText,
@@ -59,9 +60,7 @@ export default function AppLayout({
         {/* Brand Header */}
         <div className="flex h-14 items-center justify-between border-b border-[#E2E8F0] px-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-7 w-7 items-center justify-center rounded-sm bg-[#0F172A] font-display text-[13px] font-bold text-white">
-              NX
-            </div>
+            <NexusLogo className="h-7 w-7 shrink-0" variant="dark" />
             <div className="leading-tight">
               <div className="font-display text-[15px] font-bold tracking-[-0.02em] text-[#0F172A]">
                 NexusIQ

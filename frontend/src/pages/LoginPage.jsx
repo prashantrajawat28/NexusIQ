@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Lock, ArrowRight, ShieldCheck, Layers, AlertCircle } from 'lucide-react';
 import { login, loginDemo } from '../api';
+import NexusLogo from '../components/NexusLogo';
 
 export default function LoginPage({ onAuthenticated }) {
   const [email, setEmail] = useState('admin@nexusiq.local');
@@ -39,9 +40,7 @@ export default function LoginPage({ onAuthenticated }) {
         <div className="flex flex-col justify-between border-b border-[#1E293B] bg-[#0F172A] p-8 text-[#F8FAFC] md:col-span-5 md:border-b-0 md:border-r">
           <div>
             <div className="flex items-center gap-2.5">
-              <div className="flex h-8 w-8 items-center justify-center rounded-sm bg-[#2563EB] font-display text-[14px] font-bold text-white">
-                NX
-              </div>
+              <NexusLogo className="h-8 w-8 shrink-0" variant="blue" />
               <span className="font-display text-[18px] font-bold tracking-[-0.02em]">
                 NexusIQ
               </span>
