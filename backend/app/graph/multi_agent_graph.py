@@ -919,6 +919,7 @@ def build_multi_agent_graph(
             user_id=state.get("user_id"),
             top_k=6,
             allowed_doc_ids=ready_doc_ids,
+            query_text=q,
         )
         rag_ms = round((time.perf_counter() - t_rag) * 1000.0, 1)
 
