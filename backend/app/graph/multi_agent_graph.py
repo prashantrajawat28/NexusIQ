@@ -226,6 +226,10 @@ _MULTIHOP_HINTS = (
 )
 
 _RECONCILE_HINTS = ("reconcile", "discrepancy", "discrepancies", "mismatch", "mismatches", "compare against")
+_TABLE_FORMAT_RE = re.compile(
+    r"\b(?:in\s+a|as\s+a|into\s+a|comparison|markdown|summary|side[- ]by[- ]side)\s+table\b",
+    re.IGNORECASE,
+)
 _CHART_INTENT_RE = re.compile(
     r"\b(chart|graph|plot|bar\s*chart|pie\s*chart|line\s*chart|visuali[sz]e|chart\s+form|in\s+a\s+chart|breakdown)\b",
     re.IGNORECASE,
@@ -609,13 +613,13 @@ def _build_follow_up_suggestions(state: NexusChatState) -> list[str]:
     if route == "documents":
         if has_chart:
             return [
-                "Compare all categories in a clean table",
+                "Compare all policy categories side-by-side in a table",
                 "What are the main exceptions or approval rules?",
                 "Can unused days be carried forward?",
             ]
         return [
-            "Show these leave entitlements in a chart",
-            "Compare all categories side-by-side in a table",
+            "Show these policy numbers in a chart",
+            "Compare all policy categories side-by-side in a table",
             "What are the main exceptions or conditions?",
         ]
     if route in {"database", "both"}:
@@ -783,7 +787,11 @@ def build_multi_agent_graph(
             table_or_col_hit = True
 
         doc_hit = bool(q_tokens & _DOC_KEYWORDS)
-        sql_hit = table_or_col_hit or bool(q_tokens & _SQL_KEYWORDS)
+        # Ignore "table" as a SQL signal when the user is asking for display formatting ("in a table")
+        effective_sql_keywords = (
+            _SQL_KEYWORDS - {"table", "tables"} if _TABLE_FORMAT_RE.search(q_lower) else _SQL_KEYWORDS
+        )
+        sql_hit = table_or_col_hit or bool(q_tokens & effective_sql_keywords)
         multihop_hit = any(h in q_lower for h in _MULTIHOP_HINTS)
         reconcile_hit = any(h in q_lower for h in _RECONCILE_HINTS)
 
@@ -1113,7 +1121,10 @@ def build_multi_agent_graph(
         schema_prompt = "\n".join(schema_lines)
         fallback_sql = _generate_deterministic_sql(question=q, datasets=datasets, hop_context=hop_context)
 
+        used_live_sql_llm = False
+
         def _sql_gen(last_error: str | None, attempt: int) -> str:
+            nonlocal used_live_sql_llm
             if not llm.is_live or attempt >= 2:
                 return fallback_sql
             sys_prompt = (
@@ -1128,7 +1139,10 @@ def build_multi_agent_graph(
             try:
                 raw = llm.complete(system_prompt=sys_prompt, user_prompt=user_prompt, temperature=0.0)
                 cleaned = raw.strip().removeprefix("```sql").removeprefix("```").removesuffix("```").strip()
-                return cleaned or fallback_sql
+                if cleaned:
+                    used_live_sql_llm = True
+                    return cleaned
+                return fallback_sql
             except (httpx.HTTPError, KeyError, ValueError) as exc:
                 _LOGGER.warning("Live LLM SQL generation failed; using deterministic fallback: %s", exc)
                 return fallback_sql
@@ -1152,6 +1166,7 @@ def build_multi_agent_graph(
                 "retry_count": exec_res.retry_count,
                 "error_history": exec_res.error_history,
                 "summary": summary,
+                "used_live_llm": used_live_sql_llm,
             }
         except SQLSafetyError as exc:
             return {
@@ -1196,6 +1211,7 @@ def build_multi_agent_graph(
                 "has_chart": db_res["chart_spec"] is not None,
             },
         )
+        used_live = bool(db_res.get("used_live_llm", False))
         return {
             "database_result": db_res,
             "sql": db_res["sql"],
@@ -1205,6 +1221,13 @@ def build_multi_agent_graph(
             "sql_error_history": db_res["error_history"],
             "answer": db_res["summary"],
             "agents_used": agents_used,
+            "llm_provider": llm.provider_name if used_live else "offline_fallback",
+            "llm_model": llm.model_name if used_live else "deterministic-local",
+            "llm_api_surface": llm.api_surface if used_live else "offline",
+            "token_usage": dict(llm.last_usage) if used_live else {},
+            "used_live_llm": used_live,
+            "rag_used": False,
+            "rag_chunk_count": 0,
             "reasoning_trace": trace,
         }
 
