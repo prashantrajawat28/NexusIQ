@@ -14,6 +14,7 @@ import {
   listSources,
   connectSqlSource,
   uploadSpreadsheetSource,
+  deleteSource,
   createSourceAlias,
   deleteSourceAlias,
 } from '../api';
@@ -77,6 +78,11 @@ export default function DataSourcesPage() {
   const handleRemoveAlias = async (id) => {
     await deleteSourceAlias(id);
     setAliases((prev) => prev.filter((a) => a.id !== id));
+  };
+
+  const handleDeleteSource = async (sourceId) => {
+    await deleteSource(sourceId);
+    setSources((prev) => prev.filter((s) => s.source_id !== sourceId));
   };
 
   const sqlSources = sources.filter((s) => s.source_type === 'sql');
@@ -166,10 +172,13 @@ export default function DataSourcesPage() {
               </div>
               <form
                 onSubmit={handleConnectSql}
+                autoComplete="off"
                 className="mt-auto grid grid-cols-1 gap-2 border-t border-[#E2E8F0] bg-[#F8FAFC] p-4 sm:grid-cols-12"
               >
                 <input
                   type="text"
+                  name="db_connector_label"
+                  autoComplete="off"
                   placeholder="Connector name (e.g. ERP Replica)"
                   value={sqlForm.name}
                   onChange={(e) => setSqlForm((f) => ({ ...f, name: e.target.value }))}
@@ -177,6 +186,8 @@ export default function DataSourcesPage() {
                 />
                 <input
                   type="password"
+                  name="db_connection_uri"
+                  autoComplete="new-password"
                   placeholder="postgresql://readonly:...@host/db"
                   value={sqlForm.connection_uri}
                   onChange={(e) => setSqlForm((f) => ({ ...f, connection_uri: e.target.value }))}
@@ -203,19 +214,36 @@ export default function DataSourcesPage() {
                 </span>
               </div>
               <div className="divide-y divide-[#E2E8F0]">
-                {tabularSources.map((src) => (
-                  <div key={src.source_id} className="flex items-center justify-between px-4 py-3">
-                    <div>
-                      <div className="font-medium text-[#0F172A]">{src.name}</div>
-                      <div className="font-mono text-[12px] text-[#64748B]">
-                        {src.credential_hint}
+                {tabularSources.map((src) => {
+                  const totalRows =
+                    (src.datasets || []).reduce((acc, d) => acc + (Number(d.row_count) || 0), 0) ||
+                    src.row_count_estimate ||
+                    0;
+                  const tableNames = (src.datasets || []).map((d) => d.table_name).join(', ');
+                  return (
+                    <div key={src.source_id} className="flex items-center justify-between gap-3 px-4 py-3">
+                      <div className="min-w-0">
+                        <div className="truncate font-medium text-[#0F172A]">{src.name}</div>
+                        <div className="truncate font-mono text-[12px] text-[#64748B]">
+                          {tableNames || src.credential_hint || 'DuckDB Parquet'}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2.5">
+                        <span className="font-mono text-[12px] text-[#0F172A] nx-tabular">
+                          {totalRows.toLocaleString()} rows
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSource(src.source_id)}
+                          title="Remove dataset"
+                          className="flex h-7 w-7 items-center justify-center rounded-sm border border-[#E2E8F0] text-[#64748B] hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                     </div>
-                    <span className="font-mono text-[12px] text-[#0F172A] nx-tabular">
-                      {(src.row_count_estimate || 0).toLocaleString()} rows
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </section>
 

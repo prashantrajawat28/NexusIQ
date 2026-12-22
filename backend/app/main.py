@@ -13,11 +13,13 @@ from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import (
+    api_keys,
     audit,
     auth,
     chat,
     companies,
     documents,
+    evaluations,
     external_chat,
     health,
     memories,
@@ -74,9 +76,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(users.router)
     app.include_router(companies.router)
     app.include_router(audit.router)
+    app.include_router(api_keys.router)
     app.include_router(documents.router)
     app.include_router(sources.router)
     app.include_router(chat.router)
+    app.include_router(evaluations.router)
     app.include_router(memories.router)
     app.include_router(external_chat.router)
 

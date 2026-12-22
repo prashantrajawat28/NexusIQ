@@ -11,10 +11,11 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -74,6 +75,21 @@ def _allowed_routes_for_company(company: Company) -> list[str]:
 
 def _format_sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+
+
+_WIDGET_JS_PATH = Path(__file__).resolve().parents[4] / "frontend" / "public" / "widget.v2.js"
+
+
+@router.get("/widget.js")
+def serve_widget_js() -> FileResponse:
+    """Serve the Shadow DOM `<nexusiq-widget>` bundle directly from the API edge."""
+    if not _WIDGET_JS_PATH.is_file():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Widget bundle not found.")
+    return FileResponse(
+        path=_WIDGET_JS_PATH,
+        media_type="application/javascript",
+        headers={"Cache-Control": "public, max-age=300"},
+    )
 
 
 @router.get("/config", response_model=ExternalConfigResponse)

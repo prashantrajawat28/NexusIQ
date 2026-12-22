@@ -473,6 +473,7 @@ def search_documents(
         user_id=actor.id,
         top_k=payload.top_k,
         allowed_doc_ids=ready_doc_ids,
+        query_text=payload.query,
     )
     return DocumentSearchResponse(
         query=payload.query,

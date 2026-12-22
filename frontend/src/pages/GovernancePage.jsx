@@ -7,8 +7,11 @@ import {
   CheckCircle2,
   ShieldCheck,
   Globe,
+  Copy,
+  Check,
+  Trash2,
 } from 'lucide-react';
-import { getGovernanceData, createApiKey } from '../api';
+import { getGovernanceData, createApiKey, revokeApiKey } from '../api';
 
 export default function GovernancePage() {
   const [companies, setCompanies] = useState([]);
@@ -17,6 +20,8 @@ export default function GovernancePage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [keyLabel, setKeyLabel] = useState('');
   const [rateLimit, setRateLimit] = useState(120);
+  const [newlyMintedKey, setNewlyMintedKey] = useState(null);
+  const [copiedKey, setCopiedKey] = useState(false);
 
   const load = async () => {
     const res = await getGovernanceData();
@@ -32,9 +37,24 @@ export default function GovernancePage() {
   const handleMintKey = async (e) => {
     e.preventDefault();
     if (!keyLabel.trim()) return;
-    await createApiKey(keyLabel.trim(), rateLimit);
+    const created = await createApiKey(keyLabel.trim(), rateLimit);
+    if (created?.raw_key) {
+      setNewlyMintedKey(created);
+    }
     setKeyLabel('');
     await load();
+  };
+
+  const handleRevokeKey = async (keyId) => {
+    await revokeApiKey(keyId);
+    await load();
+  };
+
+  const handleCopyRawKey = () => {
+    if (!newlyMintedKey?.raw_key) return;
+    navigator.clipboard?.writeText(newlyMintedKey.raw_key);
+    setCopiedKey(true);
+    setTimeout(() => setCopiedKey(false), 1800);
   };
 
   const filteredLogs = auditLogs.filter((log) => {
@@ -125,22 +145,79 @@ export default function GovernancePage() {
                 </span>
               </div>
 
-              <div className="divide-y divide-[#E2E8F0]">
-                {apiKeys.map((k) => (
-                  <div key={k.id} className="p-4">
-                    <div className="mb-2 flex items-center justify-between">
-                      <div className="font-medium text-[#0F172A]">{k.label}</div>
-                      <span className="font-mono text-[12px] text-[#475569] nx-tabular">
-                        {k.rate_limit_per_minute} req/min
-                      </span>
-                    </div>
-                    <div className="overflow-x-auto rounded-sm border border-[#1E293B] bg-[#0F172A] px-3 py-2 font-mono text-[12px]">
-                      <span className="text-[#34D399]">{k.key_prefix}•••</span>
-                      <span className="mx-2 text-[#475569]">|</span>
-                      <span className="text-[#94A3B8]">{k.key_hash}</span>
-                    </div>
+              {newlyMintedKey && (
+                <div className="border-b border-[#10B981]/30 bg-[#ECFDF5] px-4 py-3">
+                  <div className="mb-1.5 flex items-center justify-between gap-2 text-[12px] font-semibold text-[#065F46]">
+                    <span>New API Key Created — copy it now (shown only once!)</span>
+                    <button
+                      type="button"
+                      onClick={() => setNewlyMintedKey(null)}
+                      className="font-mono text-[#64748B] hover:text-[#0F172A]"
+                    >
+                      Dismiss
+                    </button>
                   </div>
-                ))}
+                  <div className="flex items-center justify-between gap-2 rounded-sm bg-[#0F172A] px-3 py-2 font-mono text-[12px] text-[#34D399]">
+                    <span className="truncate">{newlyMintedKey.raw_key}</span>
+                    <button
+                      type="button"
+                      onClick={handleCopyRawKey}
+                      className="inline-flex shrink-0 items-center gap-1 rounded bg-[#1E293B] px-2 py-1 text-[#F8FAFC] hover:bg-[#334155]"
+                    >
+                      {copiedKey ? <Check className="h-3.5 w-3.5 text-[#34D399]" /> : <Copy className="h-3.5 w-3.5" />}
+                      <span>{copiedKey ? 'Copied' : 'Copy'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="divide-y divide-[#E2E8F0]">
+                {apiKeys.map((k) => {
+                  const active = k.status !== 'revoked' && k.is_active !== false;
+                  return (
+                    <div key={k.id} className="p-4">
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-medium text-[#0F172A]">{k.label}</span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                              active
+                                ? 'bg-[#10B981]/10 text-[#059669]'
+                                : 'bg-[#F1F5F9] text-[#64748B]'
+                            }`}
+                          >
+                            {active ? 'Active' : 'Revoked'}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-[12px] text-[#475569] nx-tabular">
+                            {k.rate_limit_per_minute} req/min
+                          </span>
+                          {active && (
+                            <button
+                              type="button"
+                              onClick={() => handleRevokeKey(k.id)}
+                              title="Revoke key"
+                              className="flex h-7 w-7 items-center justify-center rounded-sm border border-[#E2E8F0] text-[#64748B] hover:border-[#DC2626]/40 hover:text-[#DC2626]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="overflow-x-auto rounded-sm border border-[#1E293B] bg-[#0F172A] px-3 py-2 font-mono text-[12px]">
+                        <span className="text-[#34D399]">{k.key_prefix}•••</span>
+                        <span className="mx-2 text-[#475569]">|</span>
+                        <span className="text-[#94A3B8]">{k.key_hash}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+                {apiKeys.length === 0 && (
+                  <div className="p-6 text-center text-[13px] text-[#64748B]">
+                    No widget API keys created yet. Mint your first key below.
+                  </div>
+                )}
               </div>
 
               <form

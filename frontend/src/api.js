@@ -622,6 +622,14 @@ export async function deleteSourceAlias(aliasId) {
   return apiRequest(`/sources/aliases/${aliasId}`, { method: 'DELETE' });
 }
 
+export async function deleteSource(sourceId) {
+  if (demoMode) {
+    DEMO_STORE.sources = DEMO_STORE.sources.filter((s) => s.source_id !== sourceId);
+    return { deleted: true };
+  }
+  return apiRequest(`/sources/${sourceId}`, { method: 'DELETE' });
+}
+
 // ---------------------------------------------------------------------------
 // Personal Episodic Memories API (GET / DELETE /memories)
 // ---------------------------------------------------------------------------
@@ -656,8 +664,9 @@ export async function getGovernanceData() {
       auditLogs: DEMO_STORE.auditLogs,
     };
   }
-  const [companiesRes, auditRes] = await Promise.allSettled([
+  const [companiesRes, keysRes, auditRes] = await Promise.allSettled([
     apiRequest('/companies'),
+    apiRequest('/api-keys'),
     apiRequest('/audit'),
   ]);
   return {
@@ -667,7 +676,12 @@ export async function getGovernanceData() {
           ? companiesRes.value
           : companiesRes.value.items || []
         : [],
-    apiKeys: DEMO_STORE.apiKeys,
+    apiKeys:
+      keysRes.status === 'fulfilled'
+        ? Array.isArray(keysRes.value)
+          ? keysRes.value
+          : keysRes.value.items || []
+        : [],
     auditLogs:
       auditRes.status === 'fulfilled'
         ? Array.isArray(auditRes.value)
@@ -679,14 +693,16 @@ export async function getGovernanceData() {
 
 export async function createApiKey(label, rateLimit = 120) {
   if (demoMode) {
-    const prefix = `mtl_live_${Math.random().toString(16).slice(2, 6)}`;
+    const prefix = `nx_live_${Math.random().toString(16).slice(2, 8)}`;
     const newKey = {
       id: `key_${Date.now().toString(36)}`,
       company_id: 'acme_corp',
       label,
       key_prefix: prefix,
+      raw_key: `${prefix}_demo_secret_token`,
       key_hash: `sha256:${Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join('')}`,
       rate_limit_per_minute: Number(rateLimit) || 120,
+      is_active: true,
       status: 'active',
       created_at: new Date().toISOString(),
     };
@@ -697,6 +713,23 @@ export async function createApiKey(label, rateLimit = 120) {
     method: 'POST',
     body: { label, rate_limit_per_minute: Number(rateLimit) || 120 },
   });
+}
+
+export async function revokeApiKey(keyId) {
+  if (demoMode) {
+    DEMO_STORE.apiKeys = DEMO_STORE.apiKeys.map((k) =>
+      k.id === keyId ? { ...k, is_active: false, status: 'revoked' } : k
+    );
+    return { revoked: true };
+  }
+  return apiRequest(`/api-keys/${keyId}`, { method: 'DELETE' });
+}
+
+export async function getEvaluationSummary() {
+  if (demoMode) {
+    return null;
+  }
+  return apiRequest('/evaluations/summary');
 }
 
 // ---------------------------------------------------------------------------

@@ -531,3 +531,17 @@ When we tested NexusIQ live with a real 8-page PDF (`MINATL_Leave_Policy_1_.pdf`
 - **Interview Q&A #35:**
   > **Q:** *What is Generative UI (GenUI), and how did you implement it in NexusIQ?*
   > **A:** Generative UI means the AI doesn't just return plain text — it emits structured, typed UI specs (`chart_spec`, tables, approval cards, visual citation modals) that the frontend renders as interactive components. In NexusIQ, both SQL queries AND unstructured PDFs can emit a declarative `chart_spec` (`type`, `xKey`, `yKeys`, `data`) that renders an interactive Recharts chart with CSV export.
+
+
+### 8.9 Hybrid Search (BM25 + Dense RRF) & 100% Live Admin Screens (`feat/hybrid-search-and-live-admin`)
+- **True Hybrid Search (`vector_store.py`)**:
+  - Added pure-Python **Okapi BM25** (`k1=1.5, b=0.75`) lexical scoring fused with ChromaDB cosine-similarity rankings via **Reciprocal Rank Fusion (RRF, `k=60`)**. Semantic queries (*"doctor note"* → *"medical certificate"*) and exact codes (*"Clause 4.2.1"*, *"PO-2091"*) both rank at the top while strictly preserving `(company_id, is_private, uploaded_by_user_id)` isolation.
+- **Live Widget API Keys CRUD (`backend/app/api/routes/api_keys.py`)**:
+  - `GET / POST / DELETE /api-keys` (gated by `require_manage_api_keys`): mints high-entropy `nx_live_*` secrets, returns the raw secret **once** for one-click copy, stores only its **SHA-256 hash** in `app_meta.api_keys`, and records every mint/revoke in `audit_logs`.
+- **Live Accuracy Checks Telemetry (`backend/app/api/routes/evaluations.py`)**:
+  - `GET /evaluations/summary` computes real-time tenant KPIs from PostgreSQL (`total_turns`, `verified_rate_pct`, `abstention_rate_pct`, `sql_queries_run`, `charts_generated`, `route_breakdown`, and `recent_turns`), replacing static demo numbers on `EvaluationsPage.jsx`.
+- **Interview Q&A #36 & #37:**
+  > **36. Q:** *Why fuse BM25 + Dense Vector Search with RRF (`1 / (60 + rank)`) instead of averaging raw scores?*
+  > **A:** Cosine similarity lives in `[0, 1]` while BM25 scores are unbounded (`0` to `20+`). Averaging raw scores lets BM25 dominate unpredictably. RRF uses **rank positions** only, making it scale-invariant, parameter-free, and rock-solid across domains.
+  > **37. Q:** *Why hash API keys with SHA-256 instead of encrypting them with Fernet?*
+  > **A:** Database connection strings need to be decrypted at runtime (so they use Fernet AES). API keys are only ever *verified* when a client sends `X-API-Key` — so one-way SHA-256 hashing means even a full database + encryption-key breach cannot recover customer API keys.
