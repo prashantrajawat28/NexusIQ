@@ -7,6 +7,7 @@ from pathlib import Path
 
 from fastapi import (
     APIRouter,
+    BackgroundTasks,
     Depends,
     File,
     Form,
@@ -36,11 +37,12 @@ from app.core.permissions import (
     require_manage_documents,
     require_view_documents,
 )
-from app.db.session import get_db
+from app.db.session import get_db, get_session_factory
 from app.db.tables import Document, DocumentChunk, DocumentPage, IngestionJob, User
 from app.services.audit import extract_client_ip, record_audit_event
 from app.services.embeddings import get_embedder
-from app.services.jobs import enqueue_ingestion_job
+from app.services.ingestion_worker import process_ingestion_job
+from app.services.jobs import claim_next_job, enqueue_ingestion_job
 from app.services.page_highlighter import render_highlighted_page_png
 from app.services.storage import (
     delete_document_files,
@@ -53,6 +55,15 @@ from app.services.vector_store import get_vector_store
 router = APIRouter(prefix="/documents", tags=["documents"])
 
 _ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md", ".markdown"}
+
+
+def _run_inline_worker_once() -> None:
+    """Process one queued ingestion job via SKIP LOCKED (enables single-dyno Render Free Tier)."""
+    factory = get_session_factory()
+    with factory() as db:
+        job = claim_next_job(db, worker_id="web-inline-worker")
+        if job is not None:
+            process_ingestion_job(db, job)
 
 
 def _visible_doc_filter(actor: User):
@@ -79,6 +90,7 @@ def _get_scoped_document(db: Session, actor: User, doc_id: str) -> Document:
 )
 async def upload_document(
     request: Request,
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     is_private: bool = Form(default=False),
     actor: User = Depends(require_manage_documents),
@@ -154,6 +166,8 @@ async def upload_document(
         commit=False,
     )
     db.commit()
+    if settings.app_env == "production":
+        background_tasks.add_task(_run_inline_worker_once)
 
     return DocumentUploadResponse(
         doc_id=doc_id,
@@ -381,6 +395,7 @@ def update_document_status(
 def reindex_document(
     doc_id: str,
     request: Request,
+    background_tasks: BackgroundTasks,
     actor: User = Depends(require_manage_documents),
     db: Session = Depends(get_db),
 ) -> IngestionJob:
@@ -408,6 +423,8 @@ def reindex_document(
     )
     db.commit()
     db.refresh(job)
+    if get_settings().app_env == "production":
+        background_tasks.add_task(_run_inline_worker_once)
     return job
 
 

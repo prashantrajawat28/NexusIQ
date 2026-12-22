@@ -38,4 +38,4 @@ services:
       - key: APP_ENCRYPTION_KEY
         sync: false
       - key: CORS_ORIGINS
-        value: '["https://studynotion-frontend-iota-three.vercel.app","http://localhost:5179","http://127.0.0.1:5179"]'
+        value: '["https://nexus-iq-omega.vercel.app","https://studynotion-frontend-iota-three.vercel.app","http://localhost:5179","http://127.0.0.1:5179"]'
