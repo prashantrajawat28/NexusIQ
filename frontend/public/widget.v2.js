@@ -128,6 +128,41 @@
       }
     }
 
+    _formatMessage(raw) {
+      const escaped = String(raw || '...')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+      const inline = (s) =>
+        s
+          .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+          .replace(/`([^`]+)`/g, '<code>$1</code>');
+
+      const lines = escaped.split(/\r?\n/);
+      const out = [];
+      let inList = false;
+      for (const line of lines) {
+        const bullet = line.match(/^\s*[-*•]\s+(.+)$/);
+        if (bullet) {
+          if (!inList) {
+            out.push('<ul>');
+            inList = true;
+          }
+          out.push(`<li>${inline(bullet[1])}</li>`);
+        } else {
+          if (inList) {
+            out.push('</ul>');
+            inList = false;
+          }
+          if (line.trim()) {
+            out.push(`<div>${inline(line)}</div>`);
+          }
+        }
+      }
+      if (inList) out.push('</ul>');
+      return out.join('') || '...';
+    }
+
     render() {
       const botName = this.getAttribute('bot-name') || 'NexusIQ Assistant';
       const primary = this.getAttribute('primary-color') || '#2563EB';
@@ -204,7 +239,7 @@
           .messages {
             background: var(--nx-canvas);
             padding: 12px;
-            height: 220px;
+            height: 260px;
             overflow-y: auto;
             display: flex;
             flex-direction: column;
@@ -216,6 +251,24 @@
             padding: 9px 11px;
             border-radius: 6px;
             max-width: 90%;
+            word-wrap: break-word;
+          }
+          .msg strong {
+            font-weight: 600;
+          }
+          .msg code {
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 12px;
+            background: #F1F5F9;
+            padding: 1px 4px;
+            border-radius: 4px;
+          }
+          .msg ul {
+            margin: 6px 0 0 0;
+            padding-left: 16px;
+          }
+          .msg li {
+            margin-bottom: 3px;
           }
           .msg.assistant {
             background: #FFFFFF;
@@ -285,7 +338,7 @@
                 <span class="dot"></span>
                 <div>
                   <div class="title">${botName}</div>
-                  <div class="badge">Shadow DOM · VMG Safe</div>
+                  <div class="badge">Powered by NexusIQ · Verified Answers</div>
                 </div>
               </div>
               <button type="button" class="toggle-btn" id="nx-close" aria-label="Minimize widget">—</button>
@@ -294,10 +347,7 @@
               ${this._messages
                 .map(
                   (m) =>
-                    `<div class="msg ${m.role}">${(m.text || '...').replace(
-                      /</g,
-                      '&lt;'
-                    )}</div>`
+                    `<div class="msg ${m.role}">${this._formatMessage(m.text)}</div>`
                 )
                 .join('')}
             </div>
