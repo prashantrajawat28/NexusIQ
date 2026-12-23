@@ -1019,7 +1019,13 @@ def build_multi_agent_graph(
         elif not llm.is_live:
             fallback_reason = "No live LLM API key configured (offline mode)"
 
-        # Attach best-matching answer sentence per citation so the PDF preview highlights it!
+        # Attach best-matching answer sentence per citation + web-page source metadata!
+        cited_doc_ids = {str(cit.get("doc_id")) for cit in citations if cit.get("doc_id")}
+        doc_meta_by_id: dict[str, Document] = {}
+        if cited_doc_ids:
+            for d_row in db.scalars(select(Document).where(Document.doc_id.in_(cited_doc_ids))).all():
+                doc_meta_by_id[d_row.doc_id] = d_row
+
         best_text_by_page: dict[tuple[Any, Any], list[str]] = {}
         for ch in chunks_dicts:
             key = (ch.get("doc_id"), ch.get("page_number"))
@@ -1030,6 +1036,14 @@ def build_multi_agent_graph(
             excerpt = _select_highlight_excerpt(combined_page_chunks, summary, q)
             cit["excerpt"] = excerpt
             cit["highlight_text"] = excerpt
+            doc_row = doc_meta_by_id.get(str(cit.get("doc_id") or ""))
+            if doc_row is not None and doc_row.source_url:
+                cit["source_kind"] = "web"
+                cit["source_url"] = doc_row.source_url
+                cit["page_title"] = doc_row.filename[:-3] if doc_row.filename.lower().endswith(".md") else doc_row.filename
+                cit["imported_at"] = doc_row.updated_at.isoformat()
+            else:
+                cit["source_kind"] = "document"
 
         llm_meta = {
             "llm_provider": llm.provider_name if used_live_llm else "offline_fallback",

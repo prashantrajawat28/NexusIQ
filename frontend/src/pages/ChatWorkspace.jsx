@@ -539,22 +539,53 @@ export default function ChatWorkspace({ user, onNavigate }) {
                     {/* Clause-Verified Inline Citation Chips */}
                     {Array.isArray(msg.citations) && msg.citations.length > 0 && !msg.abstained && (
                       <div className="mt-3 flex flex-wrap items-center gap-2">
-                        {msg.citations.map((cit, idx) => (
-                          <button
-                            key={`${cit.doc_id}-${cit.page}-${idx}`}
-                            type="button"
-                            onClick={() => setActiveCitation(cit)}
-                            className="inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1 text-[12px] font-medium text-[#0F172A] transition-colors hover:border-[#2563EB] hover:bg-[#FFFFFF]"
-                          >
-                            <FileText className="h-3.5 w-3.5 text-[#2563EB]" />
-                            <span>
-                              {cit.filename} · Page {cit.page}
-                            </span>
-                            {cit.span_verified && (
-                              <CheckCircle2 className="h-3.5 w-3.5 text-[#059669]" />
-                            )}
-                          </button>
-                        ))}
+                        {msg.citations.map((cit, idx) => {
+                          if (cit.source_url) {
+                            const importedLabel = cit.imported_at
+                              ? new Date(cit.imported_at).toLocaleDateString(undefined, {
+                                  month: 'short',
+                                  day: 'numeric',
+                                  year: 'numeric',
+                                })
+                              : null;
+                            return (
+                              <a
+                                key={`${cit.doc_id}-${cit.page}-${idx}`}
+                                href={cit.source_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={cit.source_url}
+                                className="inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1 text-[12px] font-medium text-[#0F172A] transition-colors hover:border-[#2563EB] hover:bg-[#FFFFFF]"
+                              >
+                                <Globe className="h-3.5 w-3.5 text-[#2563EB]" />
+                                <span>
+                                  {cit.page_title || cit.filename}
+                                  {importedLabel ? ` · Imported ${importedLabel}` : ''}
+                                </span>
+                                <ArrowUpRight className="h-3 w-3 text-[#64748B]" />
+                                {cit.span_verified && (
+                                  <CheckCircle2 className="h-3.5 w-3.5 text-[#059669]" />
+                                )}
+                              </a>
+                            );
+                          }
+                          return (
+                            <button
+                              key={`${cit.doc_id}-${cit.page}-${idx}`}
+                              type="button"
+                              onClick={() => setActiveCitation(cit)}
+                              className="inline-flex items-center gap-1.5 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1 text-[12px] font-medium text-[#0F172A] transition-colors hover:border-[#2563EB] hover:bg-[#FFFFFF]"
+                            >
+                              <FileText className="h-3.5 w-3.5 text-[#2563EB]" />
+                              <span>
+                                {cit.filename} · Page {cit.page}
+                              </span>
+                              {cit.span_verified && (
+                                <CheckCircle2 className="h-3.5 w-3.5 text-[#059669]" />
+                              )}
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
 

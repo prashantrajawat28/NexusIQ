@@ -504,6 +504,24 @@ export async function reindexDocument(docId) {
   return apiRequest(`/documents/${docId}/reindex`, { method: 'POST' });
 }
 
+export async function importDocumentUrl(url, isPrivate = false) {
+  if (demoMode) {
+    return {
+      doc_id: `doc_demo_url_${Date.now()}`,
+      job_id: `job_demo_url_${Date.now()}`,
+      filename: 'Imported_Web_Page.md',
+      source_url: url,
+      status: 'queued',
+      is_private: isPrivate,
+      replaced_existing: false,
+    };
+  }
+  return apiRequest('/documents/import-url', {
+    method: 'POST',
+    body: { url, is_private: isPrivate },
+  });
+}
+
 export async function getDocumentChunks(docId) {
   if (demoMode) {
     const chunks = DEMO_STORE.chunksByDoc[docId] || DEMO_STORE.chunksByDoc.doc_v91;

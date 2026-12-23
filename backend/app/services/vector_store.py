@@ -158,6 +158,68 @@ class VectorStore:
     def delete_by_doc_id(self, doc_id: str) -> None:
         self._collection.delete(where={"doc_id": doc_id})
 
+    def count(self) -> int:
+        return int(self._collection.count())
+
+    def rehydrate_from_db(self, db: Any, embedder: Any) -> int:
+        """Rebuild local ChromaDB vectors from persistent PostgreSQL `document_chunks`.
+
+        Ensures uploaded PDFs and imported web pages survive ephemeral disk resets
+        (such as Render Free Tier restarts/redeploys) without requiring manual re-upload.
+        """
+        if self._collection.count() > 0:
+            return 0
+
+        from sqlalchemy import select
+
+        from app.db.tables import Document, DocumentChunk, DocumentPage
+
+        rows = list(
+            db.execute(
+                select(DocumentChunk, Document)
+                .join(Document, Document.doc_id == DocumentChunk.doc_id)
+                .where(Document.status == "ready")
+                .order_by(DocumentChunk.id.asc())
+            ).all()
+        )
+        if not rows:
+            return 0
+
+        doc_ids = {doc_row.doc_id for _c, doc_row in rows}
+        page_images: dict[tuple[str, int], str | None] = {}
+        for page_row in db.scalars(
+            select(DocumentPage).where(DocumentPage.doc_id.in_(doc_ids))
+        ).all():
+            page_images[(page_row.doc_id, page_row.page_number)] = page_row.image_id
+
+        prepared: list[PreparedChunk] = []
+        for chunk_row, doc_row in rows:
+            prepared.append(
+                PreparedChunk(
+                    chunk_id=chunk_row.chunk_id,
+                    doc_id=chunk_row.doc_id,
+                    company_id=chunk_row.company_id,
+                    filename=doc_row.filename,
+                    page_number=chunk_row.page_number,
+                    chunk_index=chunk_row.chunk_index,
+                    section_heading=chunk_row.section_heading,
+                    context_header=chunk_row.context_header,
+                    raw_text=chunk_row.raw_text,
+                    enriched_text=chunk_row.enriched_text,
+                    image_id=page_images.get((chunk_row.doc_id, chunk_row.page_number)),
+                    is_private=bool(doc_row.is_private),
+                    uploaded_by_user_id=doc_row.uploaded_by_user_id,
+                )
+            )
+
+        batch_size = 32
+        total = 0
+        for start in range(0, len(prepared), batch_size):
+            batch = prepared[start : start + batch_size]
+            vectors = embedder.embed_texts([c.enriched_text for c in batch])
+            total += self.upsert_chunks(chunks=batch, embeddings=vectors)
+        return total
+
     def query_chunks(
         self,
         *,

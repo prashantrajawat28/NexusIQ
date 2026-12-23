@@ -6,8 +6,11 @@ request correlation IDs (`X-Request-ID`), and mounts Sprint 1 routes.
 
 from __future__ import annotations
 
+import logging
+import threading
 import uuid
 from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -29,17 +32,50 @@ from app.api.routes import (
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging, request_id_var
 
+_LOGGER = logging.getLogger(__name__)
+
+
+def _rehydrate_vectors_in_background(cfg: Settings) -> None:
+    """Restore ChromaDB vectors from Supabase PostgreSQL if ephemeral disk reset."""
+    try:
+        from app.db.session import get_session_factory
+        from app.services.embeddings import get_embedder
+        from app.services.vector_store import get_vector_store
+
+        store = get_vector_store()
+        if store.count() > 0:
+            return
+        factory = get_session_factory()
+        with factory() as db:
+            restored = store.rehydrate_from_db(db=db, embedder=get_embedder(cfg))
+            if restored:
+                _LOGGER.info("Rehydrated %d document chunks from PostgreSQL into ChromaDB.", restored)
+    except (OSError, RuntimeError, ValueError) as exc:  # pragma: no cover - defensive startup hook
+        _LOGGER.warning("Vector store startup rehydration skipped: %s", exc)
+
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     """Application factory so tests and production boot with isolated configs."""
     cfg = settings or get_settings()
     configure_logging()
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if cfg.app_env == "production":
+            threading.Thread(
+                target=_rehydrate_vectors_in_background,
+                args=(cfg,),
+                daemon=True,
+                name="nexusiq-vector-rehydrate",
+            ).start()
+        yield
+
     app = FastAPI(
         title=cfg.app_name,
         version=cfg.app_version,
         docs_url="/docs" if cfg.app_env != "production" else None,
         redoc_url="/redoc" if cfg.app_env != "production" else None,
+        lifespan=lifespan,
     )
 
     app.add_middleware(

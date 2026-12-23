@@ -162,6 +162,7 @@ class DocumentPublic(BaseModel):
     company_id: str
     doc_id: str
     filename: str
+    source_url: str | None = None
     content_type: str
     file_size_bytes: int
     status: str
@@ -178,8 +179,15 @@ class DocumentUploadResponse(BaseModel):
     doc_id: str
     job_id: str
     filename: str
+    source_url: str | None = None
     status: str
     is_private: bool
+    replaced_existing: bool = False
+
+
+class DocumentImportUrlRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=2048)
+    is_private: bool = False
 
 
 class DocumentStatusUpdate(BaseModel):

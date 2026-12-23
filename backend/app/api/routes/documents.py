@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from app.api.schemas import (
     DocumentChunkPublic,
+    DocumentImportUrlRequest,
     DocumentPublic,
     DocumentSearchHit,
     DocumentSearchRequest,
@@ -37,6 +38,7 @@ from app.core.permissions import (
     require_manage_documents,
     require_view_documents,
 )
+from app.db.base import utc_now
 from app.db.session import get_db, get_session_factory
 from app.db.tables import Document, DocumentChunk, DocumentPage, IngestionJob, User
 from app.services.audit import extract_client_ip, record_audit_event
@@ -50,6 +52,7 @@ from app.services.storage import (
     sanitize_filename,
     save_uploaded_file,
 )
+from app.services.url_importer import URLImportError, fetch_and_extract_url
 from app.services.vector_store import get_vector_store
 
 router = APIRouter(prefix="/documents", tags=["documents"])
@@ -175,6 +178,130 @@ async def upload_document(
         filename=safe_name,
         status=doc.status,
         is_private=doc.is_private,
+    )
+
+
+@router.post(
+    "/import-url",
+    response_model=DocumentUploadResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def import_document_from_url(
+    payload: DocumentImportUrlRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    actor: User = Depends(require_manage_documents),
+    db: Session = Depends(get_db),
+) -> DocumentUploadResponse:
+    """SSRF-hardened web page import. Re-importing the same URL replaces its old chunks."""
+    settings = get_settings()
+    try:
+        page = fetch_and_extract_url(payload.url)
+    except URLImportError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    raw_title = page.title.strip() or "Web Page"
+    safe_base = sanitize_filename(raw_title[:120])
+    safe_name = safe_base if safe_base.lower().endswith(".md") else f"{safe_base}.md"
+    content_bytes = page.markdown_content.encode("utf-8")
+
+    existing = db.scalar(
+        select(Document).where(
+            Document.company_id == actor.company_id,
+            Document.source_url == page.source_url,
+        )
+    )
+    replaced_existing = existing is not None
+
+    if existing is not None:
+        doc_id = existing.doc_id
+        saved_path = save_uploaded_file(
+            company_id=actor.company_id,
+            doc_id=doc_id,
+            filename=safe_name,
+            content=content_bytes,
+            settings=settings,
+        )
+        existing.filename = safe_name
+        existing.content_type = "text/markdown"
+        existing.file_size_bytes = len(content_bytes)
+        existing.storage_path = str(saved_path)
+        existing.status = "queued"
+        existing.is_private = payload.is_private
+        existing.updated_at = utc_now()
+        get_vector_store().delete_by_doc_id(doc_id)
+        doc = existing
+    else:
+        doc_id = f"doc_{uuid.uuid4().hex[:16]}"
+        saved_path = save_uploaded_file(
+            company_id=actor.company_id,
+            doc_id=doc_id,
+            filename=safe_name,
+            content=content_bytes,
+            settings=settings,
+        )
+        doc = Document(
+            company_id=actor.company_id,
+            doc_id=doc_id,
+            filename=safe_name,
+            source_url=page.source_url,
+            content_type="text/markdown",
+            file_size_bytes=len(content_bytes),
+            storage_path=str(saved_path),
+            status="queued",
+            is_private=payload.is_private,
+            uploaded_by_user_id=actor.id,
+            ocr_status="none",
+            num_pages=0,
+            chunk_count=0,
+        )
+        db.add(doc)
+        db.flush()
+
+    job = enqueue_ingestion_job(
+        db,
+        company_id=actor.company_id,
+        doc_id=doc_id,
+        note=(
+            f"Re-importing web page ({page.source_url})"
+            if replaced_existing
+            else f"Importing web page ({page.source_url})"
+        ),
+        commit=False,
+    )
+    record_audit_event(
+        db,
+        company_id=actor.company_id,
+        actor_user_id=actor.id,
+        actor_email=actor.email,
+        action="document.url_reimported" if replaced_existing else "document.url_imported",
+        resource_type="document",
+        resource_id=doc_id,
+        details={
+            "filename": safe_name,
+            "source_url": page.source_url,
+            "is_private": payload.is_private,
+            "job_id": job.job_id,
+            "replaced_existing": replaced_existing,
+        },
+        ip_address=extract_client_ip(request),
+        commit=False,
+    )
+    db.commit()
+    if settings.app_env == "production":
+        background_tasks.add_task(_run_inline_worker_once)
+
+    return DocumentUploadResponse(
+        doc_id=doc_id,
+        job_id=job.job_id,
+        filename=safe_name,
+        source_url=page.source_url,
+        status=doc.status,
+        is_private=doc.is_private,
+        replaced_existing=replaced_existing,
     )
 
 

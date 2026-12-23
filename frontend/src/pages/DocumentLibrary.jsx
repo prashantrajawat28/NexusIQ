@@ -9,8 +9,17 @@ import {
   Loader2,
   FileText,
   RefreshCw,
+  Link2,
+  ExternalLink,
+  AlertCircle,
 } from 'lucide-react';
-import { listDocuments, uploadDocument, deleteDocument, reindexDocument } from '../api';
+import {
+  listDocuments,
+  uploadDocument,
+  importDocumentUrl,
+  deleteDocument,
+  reindexDocument,
+} from '../api';
 import ChunkAuditDrawer from '../components/ChunkAuditDrawer';
 
 export default function DocumentLibrary() {
@@ -18,6 +27,10 @@ export default function DocumentLibrary() {
   const [jobs, setJobs] = useState([]);
   const [isPrivate, setIsPrivate] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [urlInput, setUrlInput] = useState('');
+  const [importingUrl, setImportingUrl] = useState(false);
+  const [importFeedback, setImportFeedback] = useState(null);
+  const [importError, setImportError] = useState(null);
   const [reindexingId, setReindexingId] = useState(null);
   const [auditDoc, setAuditDoc] = useState(null);
   const fileRef = useRef(null);
@@ -62,6 +75,32 @@ export default function DocumentLibrary() {
       }, 3000);
     } finally {
       setReindexingId(null);
+    }
+  };
+
+  const handleImportUrl = async (e) => {
+    e.preventDefault();
+    const trimmed = urlInput.trim();
+    if (!trimmed) return;
+    setImportingUrl(true);
+    setImportError(null);
+    setImportFeedback(null);
+    try {
+      const res = await importDocumentUrl(trimmed, isPrivate);
+      setUrlInput('');
+      setImportFeedback(
+        res.replaced_existing
+          ? `Updated "${res.filename}" — old chunks replaced and re-indexing queued.`
+          : `Imported "${res.filename}" — indexing into Hybrid RAG.`
+      );
+      await loadData();
+      setTimeout(() => {
+        loadData();
+      }, 3000);
+    } catch (err) {
+      setImportError(err.message || 'Could not import web page URL.');
+    } finally {
+      setImportingUrl(false);
     }
   };
 
@@ -116,6 +155,49 @@ export default function DocumentLibrary() {
       {/* Scrollable Workspace Content */}
       <div className="flex-1 overflow-y-auto p-6">
         <div className="mx-auto max-w-6xl space-y-6">
+          {/* Web Page URL Importer (SSRF-Hardened) */}
+          <section className="nx-card p-4">
+            <form onSubmit={handleImportUrl} className="flex flex-col gap-3 sm:flex-row sm:items-center">
+              <div className="flex items-center gap-2 text-[13px] font-semibold text-[#0F172A] sm:shrink-0">
+                <Link2 className="h-4 w-4 text-[#2563EB]" />
+                <span>Import Web Page</span>
+              </div>
+              <input
+                type="url"
+                value={urlInput}
+                onChange={(e) => setUrlInput(e.target.value)}
+                placeholder="https://example.com/help/faq (re-importing the same URL updates its chunks)"
+                className="nx-input flex-1"
+                disabled={importingUrl}
+                required
+              />
+              <button
+                type="submit"
+                disabled={importingUrl || !urlInput.trim()}
+                className="nx-btn-primary shrink-0"
+              >
+                {importingUrl ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Globe className="h-4 w-4" />
+                )}
+                <span>{importingUrl ? 'Importing...' : 'Import URL'}</span>
+              </button>
+            </form>
+            {importFeedback && (
+              <div className="mt-2.5 flex items-center gap-2 rounded-sm border border-[#10B981]/30 bg-[#10B981]/10 px-3 py-2 text-[12px] text-[#047857]">
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                <span>{importFeedback}</span>
+              </div>
+            )}
+            {importError && (
+              <div className="mt-2.5 flex items-center gap-2 rounded-sm border border-[#DC2626]/30 bg-[#DC2626]/5 px-3 py-2 text-[12px] text-[#DC2626]">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                <span>{importError}</span>
+              </div>
+            )}
+          </section>
+
           {/* Live Async Ingestion Queue */}
           <section className="nx-card overflow-hidden">
             <div className="flex items-center justify-between border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
@@ -197,12 +279,28 @@ export default function DocumentLibrary() {
                     <tr key={doc.doc_id} className="hover:bg-[#F8FAFC]">
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-2.5">
-                          <FileText className="h-4 w-4 shrink-0 text-[#475569]" />
+                          {doc.source_url ? (
+                            <Globe className="h-4 w-4 shrink-0 text-[#2563EB]" />
+                          ) : (
+                            <FileText className="h-4 w-4 shrink-0 text-[#475569]" />
+                          )}
                           <div>
                             <div className="font-medium text-[#0F172A]">{doc.filename}</div>
-                            <div className="font-mono text-[12px] text-[#64748B]">
-                              {doc.doc_id} · {doc.uploaded_by}
-                            </div>
+                            {doc.source_url ? (
+                              <a
+                                href={doc.source_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 font-mono text-[12px] text-[#2563EB] hover:underline"
+                              >
+                                <span className="max-w-[320px] truncate">{doc.source_url}</span>
+                                <ExternalLink className="h-3 w-3 shrink-0" />
+                              </a>
+                            ) : (
+                              <div className="font-mono text-[12px] text-[#64748B]">
+                                {doc.doc_id} · {doc.uploaded_by}
+                              </div>
+                            )}
                           </div>
                         </div>
                       </td>

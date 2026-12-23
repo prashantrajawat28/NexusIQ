@@ -210,6 +210,7 @@ class Document(Base):
     )
     doc_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    source_url: Mapped[str | None] = mapped_column(String(2048), index=True, nullable=True)
     content_type: Mapped[str] = mapped_column(
         String(120), default="application/octet-stream", nullable=False
     )
