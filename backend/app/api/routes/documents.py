@@ -38,6 +38,7 @@ from app.core.permissions import (
     require_manage_documents,
     require_view_documents,
 )
+from app.core.rate_limit import enforce_rate_limit
 from app.db.base import utc_now
 from app.db.session import get_db, get_session_factory
 from app.db.tables import Document, DocumentChunk, DocumentPage, IngestionJob, User
@@ -48,6 +49,7 @@ from app.services.jobs import claim_next_job, enqueue_ingestion_job
 from app.services.page_highlighter import render_highlighted_page_png
 from app.services.storage import (
     delete_document_files,
+    read_upload_limited,
     resolve_page_image_path,
     sanitize_filename,
     save_uploaded_file,
@@ -111,6 +113,8 @@ async def upload_document(
     """Accept PDF/DOCX/TXT/MD upload and queue an async ingestion job (`202 Accepted`)."""
     _enforce_public_publish_permission(actor, is_private)
     settings = get_settings()
+    if settings.app_env != "test":
+        enforce_rate_limit(bucket=f"upload:user:{actor.id}", limit_per_minute=20)
     raw_name = file.filename or "document.txt"
     safe_name = sanitize_filename(raw_name)
     suffix = Path(safe_name).suffix.lower()
@@ -121,16 +125,13 @@ async def upload_document(
             detail=f"Unsupported file type '{suffix}'. Allowed: PDF, DOCX, TXT, MD.",
         )
 
-    content = await file.read()
     max_bytes = settings.max_upload_size_mb * 1024 * 1024
+    content = await read_upload_limited(
+        file, max_bytes=max_bytes, max_mb_label=settings.max_upload_size_mb
+    )
     if not content:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is empty."
-        )
-    if len(content) > max_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"File exceeds {settings.max_upload_size_mb} MB upload limit.",
         )
 
     doc_id = f"doc_{uuid.uuid4().hex[:16]}"
@@ -206,6 +207,8 @@ def import_document_from_url(
     """SSRF-hardened web page import. Re-importing the same URL replaces its old chunks."""
     _enforce_public_publish_permission(actor, payload.is_private)
     settings = get_settings()
+    if settings.app_env != "test":
+        enforce_rate_limit(bucket=f"import_url:user:{actor.id}", limit_per_minute=20)
     try:
         page = fetch_and_extract_url(payload.url)
     except URLImportError as exc:
@@ -347,10 +350,11 @@ def list_ingestion_jobs(
     actor: User = Depends(require_view_documents),
     db: Session = Depends(get_db),
 ) -> list[IngestionJob]:
-    """Monitor tenant ingestion queue rows and live worker progress."""
+    """Monitor tenant ingestion queue rows visible to the actor (respects private ownership)."""
     stmt = (
         select(IngestionJob)
-        .where(IngestionJob.company_id == actor.company_id)
+        .join(Document, Document.doc_id == IngestionJob.doc_id)
+        .where(IngestionJob.company_id == actor.company_id, *_visible_doc_filter(actor))
         .order_by(IngestionJob.created_at.desc(), IngestionJob.id.desc())
         .limit(100)
     )
@@ -364,9 +368,12 @@ def get_ingestion_job(
     db: Session = Depends(get_db),
 ) -> IngestionJob:
     job = db.scalar(
-        select(IngestionJob).where(
+        select(IngestionJob)
+        .join(Document, Document.doc_id == IngestionJob.doc_id)
+        .where(
             IngestionJob.job_id == job_id,
             IngestionJob.company_id == actor.company_id,
+            *_visible_doc_filter(actor),
         )
     )
     if job is None:
@@ -377,18 +384,24 @@ def get_ingestion_job(
 @router.post("/jobs/{job_id}/retry", response_model=IngestionJobPublic)
 def retry_ingestion_job(
     job_id: str,
+    background_tasks: BackgroundTasks,
     actor: User = Depends(require_manage_documents),
     db: Session = Depends(get_db),
 ) -> IngestionJob:
-    """Re-queue a failed ingestion job."""
-    job = db.scalar(
-        select(IngestionJob).where(
+    """Re-queue a failed ingestion job (respects private ownership & public admin permissions)."""
+    row = db.execute(
+        select(IngestionJob, Document)
+        .join(Document, Document.doc_id == IngestionJob.doc_id)
+        .where(
             IngestionJob.job_id == job_id,
             IngestionJob.company_id == actor.company_id,
+            *_visible_doc_filter(actor),
         )
-    )
-    if job is None:
+    ).first()
+    if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
+    job, doc = row
+    _enforce_public_publish_permission(actor, doc.is_private)
     if job.status not in {"failed", "cancelled"}:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -402,6 +415,8 @@ def retry_ingestion_job(
     job.heartbeat_at = None
     db.commit()
     db.refresh(job)
+    if get_settings().app_env == "production":
+        background_tasks.add_task(_run_inline_worker_once)
     return job
 
 
@@ -411,15 +426,20 @@ def cancel_ingestion_job(
     actor: User = Depends(require_manage_documents),
     db: Session = Depends(get_db),
 ) -> IngestionJob:
-    """Cancel a queued job before a worker claims it."""
-    job = db.scalar(
-        select(IngestionJob).where(
+    """Cancel a queued job before a worker claims it (respects private ownership & public permissions)."""
+    row = db.execute(
+        select(IngestionJob, Document)
+        .join(Document, Document.doc_id == IngestionJob.doc_id)
+        .where(
             IngestionJob.job_id == job_id,
             IngestionJob.company_id == actor.company_id,
+            *_visible_doc_filter(actor),
         )
-    )
-    if job is None:
+    ).first()
+    if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found.")
+    job, doc = row
+    _enforce_public_publish_permission(actor, doc.is_private)
     if job.status != "queued":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -436,17 +456,20 @@ def cancel_ingestion_job(
 def get_page_image(
     image_id: str,
     highlight: str | None = Query(default=None, max_length=600),
-    actor: User = Depends(require_view_documents),
+    actor: User = Depends(require_chat),
     db: Session = Depends(get_db),
 ) -> Response:
     """Serve a tenant-verified PDF page PNG, optionally highlighting the cited answer span."""
+    filters = [
+        DocumentPage.image_id == image_id,
+        *_visible_doc_filter(actor),
+    ]
+    if actor.role == "viewer":
+        filters.append(Document.status == "ready")
     row = db.execute(
         select(DocumentPage, Document)
         .join(Document, Document.doc_id == DocumentPage.doc_id)
-        .where(
-            DocumentPage.image_id == image_id,
-            *_visible_doc_filter(actor),
-        )
+        .where(*filters)
     ).first()
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Page image not found.")
@@ -519,6 +542,7 @@ def update_document_status(
 ) -> Document:
     """Enable (`ready`) or disable (`disabled`) a document from RAG retrieval."""
     doc = _get_scoped_document(db, actor, doc_id)
+    _enforce_public_publish_permission(actor, doc.is_private)
     doc.status = payload.status
     record_audit_event(
         db,
@@ -551,6 +575,7 @@ def reindex_document(
 ) -> IngestionJob:
     """Queue a fresh ingestion job to re-extract and re-embed a document."""
     doc = _get_scoped_document(db, actor, doc_id)
+    _enforce_public_publish_permission(actor, doc.is_private)
     doc.status = "queued"
     job = enqueue_ingestion_job(
         db,
@@ -587,6 +612,7 @@ def delete_document(
 ) -> None:
     """Atomically purge document from PostgreSQL, ChromaDB vector store, and local disk."""
     doc = _get_scoped_document(db, actor, doc_id)
+    _enforce_public_publish_permission(actor, doc.is_private)
     image_ids = [
         p.image_id
         for p in db.scalars(select(DocumentPage).where(DocumentPage.doc_id == doc.doc_id)).all()

@@ -5,17 +5,21 @@ from __future__ import annotations
 import csv
 import io
 import re
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import duckdb
 from openpyxl import load_workbook
+from openpyxl.utils.exceptions import InvalidFileException
 
 from app.core.config import Settings, get_settings
 from app.services.storage import data_root
 
 _IDENT_RE = re.compile(r"[^a-z0-9]+")
+_MAX_SPREADSHEET_SHEETS = 10
+_MAX_SPREADSHEET_ROWS = 100_000
 
 
 @dataclass(frozen=True)
@@ -119,10 +123,13 @@ def compile_spreadsheet_to_parquet(
     base_name = sanitize_identifier(Path(filename).stem, fallback="dataset")
     out_dir = data_root(cfg) / "parquet" / company_id / source_id
 
-    if suffix == ".csv":
-        return _compile_csv(content=content, base_name=base_name, out_dir=out_dir)
-    if suffix == ".xlsx":
-        return _compile_xlsx(content=content, base_name=base_name, out_dir=out_dir)
+    try:
+        if suffix == ".csv":
+            return _compile_csv(content=content, base_name=base_name, out_dir=out_dir)
+        if suffix == ".xlsx":
+            return _compile_xlsx(content=content, base_name=base_name, out_dir=out_dir)
+    except (zipfile.BadZipFile, InvalidFileException, duckdb.Error, OSError, KeyError) as exc:
+        raise ValueError(f"Could not parse '{filename}' as a valid spreadsheet: {exc}") from exc
     raise ValueError(f"Unsupported spreadsheet format '{suffix}'. Supported: .csv, .xlsx.")
 
 
@@ -134,6 +141,8 @@ def _compile_csv(*, content: bytes, base_name: str, out_dir: Path) -> list[Compi
         raise ValueError("CSV file must contain a header row and at least one data row.")
 
     headers = _dedupe_headers(non_empty[0])
+    if len(non_empty) - 1 > _MAX_SPREADSHEET_ROWS:
+        raise ValueError(f"CSV exceeds maximum row limit ({_MAX_SPREADSHEET_ROWS:,} rows).")
     data_rows = [[_coerce_cell(c) for c in row] for row in non_empty[1:]]
     parquet_path = out_dir / f"{base_name}.parquet"
     row_count, columns = _write_rows_to_parquet(
@@ -154,14 +163,18 @@ def _compile_xlsx(*, content: bytes, base_name: str, out_dir: Path) -> list[Comp
     wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
     compiled: list[CompiledSheet] = []
     try:
-        multi_sheet = len(wb.sheetnames) > 1
-        for sheet_name in wb.sheetnames:
+        sheet_names = wb.sheetnames[:_MAX_SPREADSHEET_SHEETS]
+        multi_sheet = len(sheet_names) > 1
+        for sheet_name in sheet_names:
             ws = wb[sheet_name]
-            raw_rows = [
-                list(row)
-                for row in ws.iter_rows(values_only=True)
-                if any(cell is not None and str(cell).strip() != "" for cell in row)
-            ]
+            raw_rows: list[list[Any]] = []
+            for row in ws.iter_rows(values_only=True):
+                if any(cell is not None and str(cell).strip() != "" for cell in row):
+                    raw_rows.append(list(row))
+                    if len(raw_rows) > _MAX_SPREADSHEET_ROWS + 1:
+                        raise ValueError(
+                            f"Sheet '{sheet_name}' exceeds maximum row limit ({_MAX_SPREADSHEET_ROWS:,} rows)."
+                        )
             if len(raw_rows) < 2:
                 continue
 

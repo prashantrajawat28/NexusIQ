@@ -34,7 +34,6 @@ class ApiKeyPublic(BaseModel):
     company_id: str
     label: str
     key_prefix: str
-    key_hash: str
     rate_limit_per_minute: int
     is_active: bool
     status: str
@@ -52,7 +51,6 @@ def _serialize_key(row: ApiKey) -> ApiKeyPublic:
         company_id=row.company_id,
         label=row.name,
         key_prefix=row.key_prefix,
-        key_hash=f"sha256:{row.key_hash}",
         rate_limit_per_minute=row.rate_limit_per_minute,
         is_active=row.is_active,
         status="active" if row.is_active else "revoked",

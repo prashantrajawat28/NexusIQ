@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import base64
 import io
+import logging
 
 import httpx
 
 from app.core.config import Settings, get_settings
+from app.core.logging import sanitize_error
+from app.services.llm import discover_gemini_models, select_best_gemini_model
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def ocr_image_bytes(image_bytes: bytes, settings: Settings | None = None) -> str:
@@ -30,10 +35,12 @@ def ocr_image_bytes(image_bytes: bytes, settings: Settings | None = None) -> str
 
 
 def _ocr_with_gemini_vision(*, image_bytes: bytes, api_key: str, model: str) -> str:
+    available = discover_gemini_models(api_key, method="generateContent")
+    resolved_model = select_best_gemini_model(model, available)
     b64 = base64.b64encode(image_bytes).decode("ascii")
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{model}:generateContent"
+        f"{resolved_model}:generateContent"
     )
     payload = {
         "contents": [
@@ -64,7 +71,12 @@ def _ocr_with_gemini_vision(*, image_bytes: bytes, api_key: str, model: str) -> 
             return ""
         parts = candidates[0].get("content", {}).get("parts") or []
         return "\n".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
-    except (httpx.HTTPError, KeyError, ValueError):
+    except (httpx.HTTPError, KeyError, ValueError) as exc:
+        _LOGGER.warning(
+            "Gemini Vision OCR failed for model '%s': %s",
+            resolved_model,
+            sanitize_error(exc),
+        )
         return ""
 
 

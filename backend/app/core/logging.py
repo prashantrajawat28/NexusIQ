@@ -13,13 +13,23 @@ from contextvars import ContextVar
 import httpx
 
 request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
+company_id_var: ContextVar[str] = ContextVar("company_id", default="-")
 
-_KEY_PARAM_RE = re.compile(r"([?&]key=)[^&\s'\"]+", re.IGNORECASE)
+_REDACTION_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"([?&]key=)[^&\s'\"]+", re.IGNORECASE), r"\1***"),
+    (re.compile(r"(://[^:/\s'\"]+:)[^@/\s'\"]+(@)"), r"\1***\2"),
+    (re.compile(r"\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE), r"\1***"),
+    (re.compile(r"\b(AIza[0-9A-Za-z_-]{10,})"), "AIza***"),
+    (re.compile(r"\b(sk-[A-Za-z0-9_-]{8,})"), "sk-***"),
+    (re.compile(r"\b(gsk_[A-Za-z0-9_-]{8,})"), "gsk_***"),
+    (re.compile(r"\b(nxq?_live_[A-Za-z0-9_-]{8,})"), "nx_live_***"),
+)
 
 
 class _RequestIdFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         record.request_id = request_id_var.get("-")
+        record.company_id = company_id_var.get("-")
         return True
 
 
@@ -33,7 +43,7 @@ def configure_logging(level: int = logging.INFO) -> None:
         handler.setLevel(level)
         handler.addFilter(_RequestIdFilter())
         formatter = logging.Formatter(
-            fmt="%(asctime)s | %(levelname)-7s | %(name)s | [req:%(request_id)s] %(message)s",
+            fmt="%(asctime)s | %(levelname)-7s | %(name)s | [req:%(request_id)s co:%(company_id)s] %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S",
         )
         handler.setFormatter(formatter)
@@ -60,4 +70,7 @@ def sanitize_error(exc: Exception) -> str:
     else:
         raw = f"{type(exc).__name__}: {exc}"
 
-    return _KEY_PARAM_RE.sub(r"\1***", raw)[:260]
+    redacted = raw
+    for pattern, repl in _REDACTION_PATTERNS:
+        redacted = pattern.sub(repl, redacted)
+    return redacted[:260]

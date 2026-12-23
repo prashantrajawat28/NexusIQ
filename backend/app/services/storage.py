@@ -6,9 +6,28 @@ import re
 import shutil
 from pathlib import Path
 
+from fastapi import HTTPException, UploadFile, status
+
 from app.core.config import Settings, get_settings
 
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+async def read_upload_limited(upload: UploadFile, *, max_bytes: int, max_mb_label: int) -> bytes:
+    """Stream an UploadFile in 64 KB chunks, rejecting with HTTP 413 before exhausting RAM."""
+    buf = bytearray()
+    chunk_size = 65536
+    while True:
+        chunk = await upload.read(chunk_size)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if len(buf) > max_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=f"File exceeds {max_mb_label} MB upload limit.",
+            )
+    return bytes(buf)
 
 
 def sanitize_filename(filename: str) -> str:
@@ -68,7 +87,7 @@ def resolve_page_image_path(
         return None
     img_path = (data_root(settings) / "page_images" / company_id / f"{image_id}.png").resolve()
     base = (data_root(settings) / "page_images" / company_id).resolve()
-    if not str(img_path).startswith(str(base)) or not img_path.is_file():
+    if not img_path.is_relative_to(base) or not img_path.is_file():
         return None
     return img_path
 

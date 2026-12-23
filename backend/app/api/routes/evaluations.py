@@ -54,33 +54,44 @@ def get_evaluation_summary(
     actor: User = Depends(require_chat),
     db: Session = Depends(get_db),
 ) -> EvaluationSummaryResponse:
-    """Return real-time workspace accuracy, abstention, and route telemetry."""
+    """Return workspace telemetry scoped to actor (company-wide for admins; self-only for non-admins)."""
     company_id = actor.company_id
+    is_admin = actor.role in {"admin", "super_admin"}
 
-    all_msgs = list(
-        db.scalars(
-            select(ChatMessage)
-            .where(ChatMessage.company_id == company_id)
-            .order_by(ChatMessage.created_at.asc(), ChatMessage.id.asc())
-        ).all()
+    msg_filters = [ChatMessage.company_id == company_id]
+    if not is_admin:
+        msg_filters.append(ChatMessage.user_id == actor.id)
+
+    assistant_filters = [*msg_filters, ChatMessage.role == "assistant"]
+    total_turns = int(db.scalar(select(func.count(ChatMessage.id)).where(*assistant_filters)) or 0)
+    abstained_turns = int(
+        db.scalar(
+            select(func.count(ChatMessage.id)).where(
+                *assistant_filters, ChatMessage.abstained.is_(True)
+            )
+        )
+        or 0
     )
-
-    last_user_q: dict[str, str] = {}
-    assistant_pairs: list[tuple[str, ChatMessage]] = []
-    for msg in all_msgs:
-        if msg.role == "user":
-            last_user_q[msg.session_id] = msg.content
-        elif msg.role == "assistant":
-            assistant_pairs.append((last_user_q.get(msg.session_id, ""), msg))
-
-    total_turns = len(assistant_pairs)
-    abstained_turns = sum(1 for _q, m in assistant_pairs if m.abstained)
     verified_turns = total_turns - abstained_turns
     verified_rate_pct = round((verified_turns / total_turns) * 100.0, 1) if total_turns else 100.0
     abstention_rate_pct = round((abstained_turns / total_turns) * 100.0, 1) if total_turns else 0.0
 
-    sql_queries_run = sum(1 for _q, m in assistant_pairs if bool(m.sql))
-    charts_generated = sum(1 for _q, m in assistant_pairs if m.chart_spec is not None)
+    sql_queries_run = int(
+        db.scalar(
+            select(func.count(ChatMessage.id)).where(
+                *assistant_filters, ChatMessage.sql.is_not(None), ChatMessage.sql != ""
+            )
+        )
+        or 0
+    )
+    charts_generated = int(
+        db.scalar(
+            select(func.count(ChatMessage.id)).where(
+                *assistant_filters, ChatMessage.chart_spec.is_not(None)
+            )
+        )
+        or 0
+    )
 
     route_breakdown: dict[str, int] = {
         "documents": 0,
@@ -88,9 +99,34 @@ def get_evaluation_summary(
         "both": 0,
         "conversation": 0,
     }
-    for _q, m in assistant_pairs:
-        r_key = m.route or "conversation"
-        route_breakdown[r_key] = route_breakdown.get(r_key, 0) + 1
+    for route_name, cnt in db.execute(
+        select(ChatMessage.route, func.count(ChatMessage.id))
+        .where(*assistant_filters)
+        .group_by(ChatMessage.route)
+    ).all():
+        r_key = route_name or "conversation"
+        route_breakdown[r_key] = route_breakdown.get(r_key, 0) + int(cnt or 0)
+
+    # Fetch only the most recent 100 scoped messages to pair the latest 25 Q&A turns safely
+    recent_msgs = list(
+        reversed(
+            list(
+                db.scalars(
+                    select(ChatMessage)
+                    .where(*msg_filters)
+                    .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+                    .limit(100)
+                ).all()
+            )
+        )
+    )
+    last_user_q: dict[str, str] = {}
+    assistant_pairs: list[tuple[str, ChatMessage]] = []
+    for msg in recent_msgs:
+        if msg.role == "user":
+            last_user_q[msg.session_id] = msg.content
+        elif msg.role == "assistant":
+            assistant_pairs.append((last_user_q.get(msg.session_id, ""), msg))
 
     documents_ready = int(
         db.scalar(
@@ -110,15 +146,10 @@ def get_evaluation_summary(
         )
         or 0
     )
-    active_memories = int(
-        db.scalar(
-            select(func.count(UserMemory.id)).where(
-                UserMemory.company_id == company_id,
-                UserMemory.valid_to.is_(None),
-            )
-        )
-        or 0
-    )
+    mem_filters = [UserMemory.company_id == company_id, UserMemory.valid_to.is_(None)]
+    if not is_admin:
+        mem_filters.append(UserMemory.user_id == actor.id)
+    active_memories = int(db.scalar(select(func.count(UserMemory.id)).where(*mem_filters)) or 0)
 
     recent_turns = [
         RecentEvaluationTurn(

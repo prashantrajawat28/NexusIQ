@@ -29,6 +29,8 @@ services:
         value: "true"
       - key: COOKIE_SAMESITE
         value: none
+      - key: COOKIE_PATH
+        value: "/"
       - key: DATABASE_URL
         sync: false
       - key: GEMINI_API_KEY
@@ -36,6 +38,8 @@ services:
       - key: JWT_SECRET_KEY
         generateValue: true
       - key: APP_ENCRYPTION_KEY
+        sync: false
+      - key: BOOTSTRAP_ADMIN_PASSWORD
         sync: false
       - key: CORS_ORIGINS
         value: '["https://nexus-iq-omega.vercel.app","https://studynotion-frontend-iota-three.vercel.app","http://localhost:5179","http://127.0.0.1:5179"]'

@@ -66,6 +66,7 @@ class Settings(BaseSettings):
     refresh_cookie_name: str = "nexusiq_refresh_token"
     cookie_secure: bool = False
     cookie_samesite: CookieSameSite = "lax"
+    cookie_path: str = "/auth"
     app_encryption_key: SecretStr = SecretStr("")
 
     # --- Runtime & Model Provider Adapters (Cloud / Hybrid Default) ---

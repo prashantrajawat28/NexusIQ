@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.core.config import Settings, get_settings
+from app.core.rate_limit import reset_rate_limits
 from app.core.security import hash_password
 from app.db.base import APP_META_SCHEMA, Base
 from app.db.session import get_db
@@ -111,8 +112,10 @@ def client(
     app.dependency_overrides[get_db] = _override_get_db
 
     with TestClient(app) as test_client:
+        reset_rate_limits()
         yield test_client
 
+    reset_rate_limits()
     app.dependency_overrides.clear()
     get_settings.cache_clear()
 

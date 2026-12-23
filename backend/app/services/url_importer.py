@@ -139,6 +139,11 @@ def validate_url_and_resolve(
     if not validated_ips:
         raise URLImportError(f"No valid public IP addresses found for '{hostname}'.")
 
+    # Prefer validated IPv4 first so IPv4-only containers (e.g. Render) connect reliably on dual-stack hosts
+    ipv4_first = [ip for ip in validated_ips if ":" not in ip] + [
+        ip for ip in validated_ips if ":" in ip
+    ]
+
     path = parsed.path or "/"
     path_and_query = f"{path}?{parsed.query}" if parsed.query else path
     normalized_netloc = f"[{hostname}]" if ":" in hostname else hostname
@@ -149,7 +154,7 @@ def validate_url_and_resolve(
         scheme=scheme,
         hostname=hostname,
         port=port,
-        pinned_ip=validated_ips[0],
+        pinned_ip=ipv4_first[0],
         path_and_query=path_and_query,
     )
 

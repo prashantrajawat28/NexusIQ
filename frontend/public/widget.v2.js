@@ -30,16 +30,21 @@
       "'": '&#39;',
     }[c]));
 
-  // Escape first, then format: model output can never inject HTML.
+  // Escape first, then format: model output can never inject HTML or external phishing links.
   function markdown(src) {
     const inline = (s) =>
       s
         .replace(/`([^`]+)`/g, '<code>$1</code>')
         .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-        .replace(
-          /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
-          '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
-        );
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label, url) => {
+          try {
+            const u = new URL(url);
+            if (u.origin === window.location.origin) {
+              return `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+            }
+          } catch {}
+          return `${label} (${url})`;
+        });
     return esc(src)
       .split(/```/)
       .map((part, i) => {
@@ -191,7 +196,7 @@
         theme: b.theme || 'light',
         position: b.position || 'right',
         icon: ICONS[b.launcher_icon] ? svg(ICONS[b.launcher_icon]) : ORB,
-        avatar: /^https?:\/\//.test(b.avatar_url || '') ? b.avatar_url : '',
+        avatar: /^https:\/\//.test(b.avatar_url || '') ? b.avatar_url : '',
         name: b.bot_name || attr('bot-name') || 'NexusIQ Assistant',
         welcome: h.welcome_message || attr('welcome-message') || 'Hi! How can I help you today?',
         starters: (Array.isArray(h.starter_questions) ? h.starter_questions : [])

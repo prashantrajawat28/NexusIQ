@@ -37,11 +37,19 @@ def seed_initial_admin(db: Session, settings: Settings | None = None) -> tuple[C
     user = db.scalar(select(User).where(User.email == admin_email))
     created_admin = False
     if user is None:
+        raw_pw = cfg.bootstrap_admin_password.get_secret_value()
+        if cfg.app_env in {"staging", "production"} and (
+            raw_pw == "ChangeMeNow!123" or len(raw_pw) < 16
+        ):
+            raise RuntimeError(
+                "Refusing to seed super_admin with default or weak password in production. "
+                "Set BOOTSTRAP_ADMIN_PASSWORD (>= 16 chars) before initial seeding."
+            )
         user = User(
             company_id=company.company_id,
             email=admin_email,
             full_name=cfg.bootstrap_admin_name,
-            password_hash=hash_password(cfg.bootstrap_admin_password.get_secret_value()),
+            password_hash=hash_password(raw_pw),
             role="super_admin",
             is_active=True,
         )

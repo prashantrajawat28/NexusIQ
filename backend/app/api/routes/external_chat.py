@@ -9,6 +9,9 @@ and can only query public (non-private) tenant documents.
 from __future__ import annotations
 
 import json
+import logging
+import queue
+import threading
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -26,7 +29,9 @@ from app.api.schemas import (
     WidgetConfigUpdateRequest,
 )
 from app.core.config import get_settings
+from app.core.logging import company_id_var, sanitize_error
 from app.core.permissions import require_manage_api_keys
+from app.core.rate_limit import enforce_rate_limit
 from app.core.security import hash_token
 from app.db.base import utc_now
 from app.db.session import get_db
@@ -36,6 +41,7 @@ from app.services.audit import extract_client_ip, record_audit_event
 from app.services.vector_store import get_vector_store
 
 router = APIRouter(prefix="/external", tags=["external"])
+_LOGGER = logging.getLogger(__name__)
 
 
 def _authenticate_api_key(
@@ -67,17 +73,19 @@ def _authenticate_api_key(
 
     key_row.last_used_at = utc_now()
     db.commit()
+    company_id_var.set(company.company_id)
     return company, key_row
 
 
 def _allowed_routes_for_company(company: Company) -> list[str]:
+    """Default external widgets strictly to public documents + conversation (never internal SQL)."""
     cfg = company.config or {}
     agent_scope = cfg.get("agent_scope") if isinstance(cfg, dict) else None
     if isinstance(agent_scope, dict) and isinstance(agent_scope.get("allowed_routes"), list):
         routes = [str(r) for r in agent_scope["allowed_routes"] if str(r)]
         if routes:
             return routes
-    return ["conversation", "documents", "database", "both"]
+    return ["conversation", "documents"]
 
 
 def _format_sse(event: str, data: dict[str, Any]) -> str:
@@ -142,15 +150,19 @@ def update_admin_widget_config(
     db: Session = Depends(get_db),
 ) -> ExternalConfigResponse:
     """Save Widget Studio branding, behavior, and agent scopes to PostgreSQL (`companies.config`)."""
-    company = db.scalar(select(Company).where(Company.company_id == current_user.company_id))
+    stmt = select(Company).where(Company.company_id == current_user.company_id)
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        stmt = stmt.with_for_update()
+    company = db.scalar(stmt)
     if company is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found.")
 
     existing = dict(company.config or {}) if isinstance(company.config, dict) else {}
-    existing["branding"] = dict(payload.branding or {})
-    existing["behavior"] = dict(payload.behavior or {})
-    if payload.agent_scope:
-        existing["agent_scope"] = dict(payload.agent_scope)
+    existing["branding"] = payload.branding.model_dump()
+    existing["behavior"] = payload.behavior.model_dump()
+    if payload.agent_scope is not None:
+        existing["agent_scope"] = payload.agent_scope.model_dump()
     company.config = existing
 
     record_audit_event(
@@ -186,8 +198,13 @@ def external_chat_sync(
     auth: tuple[Company, ApiKey] = Depends(_authenticate_api_key),
     db: Session = Depends(get_db),
 ) -> ChatResponse:
-    """Synchronous external widget chat with hard `allow_memory_write=False` VMG block."""
-    company, _key = auth
+    """Synchronous external widget chat with rate limiting & hard `allow_memory_write=False`."""
+    company, key_row = auth
+    enforce_rate_limit(
+        bucket=f"apikey:{key_row.id}",
+        limit_per_minute=key_row.rate_limit_per_minute,
+        detail="API key rate limit exceeded. Please try again in a moment.",
+    )
     session_id = (payload.session_id or "").strip() or f"ext_{uuid.uuid4().hex[:16]}"
     result = run_multi_agent_turn(
         db=db,
@@ -220,29 +237,30 @@ def external_chat_sync(
                 content=str(result.get("answer") or ""),
                 route=result.get("initial_route"),
                 both_mode=result.get("both_execution_mode"),
-                sql=result.get("sql"),
+                sql=None,
                 citations=list(result.get("citations") or []),
-                chart_spec=result.get("chart_spec"),
+                chart_spec=None,
                 abstained=bool(result.get("abstained", False)),
             ),
         ]
     )
     db.commit()
 
+    # Never leak internal SQL queries, raw table rows, or internal reasoning traces to public callers
     return ChatResponse(
         session_id=session_id,
         answer=str(result.get("answer") or ""),
         route=str(result.get("initial_route") or "conversation"),
         both_mode=result.get("both_execution_mode"),
         agents_used=list(result.get("agents_used") or []),
-        sql=result.get("sql"),
-        database_rows=list(result.get("database_rows") or []),
-        chart_spec=result.get("chart_spec"),
+        sql=None,
+        database_rows=[],
+        chart_spec=None,
         citations=list(result.get("citations") or []),
         abstained=bool(result.get("abstained", False)),
-        crag_verdict=dict(result.get("crag_verdict") or {}),
-        hop_context=dict(result.get("hop_context") or {}),
-        reasoning_trace=list(result.get("reasoning_trace") or []),
+        crag_verdict={},
+        hop_context={},
+        reasoning_trace=[],
     )
 
 
@@ -252,34 +270,60 @@ def external_chat_stream(
     auth: tuple[Company, ApiKey] = Depends(_authenticate_api_key),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
-    """Streaming external widget SSE endpoint with hard `allow_memory_write=False` VMG block."""
-    company, _key = auth
+    """Real-time SSE external widget endpoint with rate limiting & error-safe streaming."""
+    company, key_row = auth
+    enforce_rate_limit(
+        bucket=f"apikey:{key_row.id}",
+        limit_per_minute=key_row.rate_limit_per_minute,
+        detail="API key rate limit exceeded. Please try again in a moment.",
+    )
     session_id = (payload.session_id or "").strip() or f"ext_{uuid.uuid4().hex[:16]}"
     vs = get_vector_store()
     cfg = get_settings()
     allowed_routes = _allowed_routes_for_company(company)
 
     def _event_generator() -> Iterator[str]:
-        buffered: list[tuple[str, dict[str, Any]]] = []
+        event_q: queue.Queue[tuple[str, dict[str, Any]] | None] = queue.Queue()
+        _PUBLIC_ALLOWED_EVENTS = frozenset({"stage", "citations", "token", "done"})
 
         def _on_event(name: str, data: dict[str, Any]) -> None:
-            buffered.append((name, data))
+            if name in _PUBLIC_ALLOWED_EVENTS:
+                event_q.put((name, data))
 
-        run_multi_agent_turn(
-            db=db,
-            company_id=company.company_id,
-            user_id=None,
-            session_id=session_id,
-            question=payload.message,
-            source_channel="external_widget",
-            allow_memory_write=False,
-            allowed_routes=allowed_routes,
-            on_event=_on_event,
-            vector_store=vs,
-            settings=cfg,
-        )
-        for ev_name, ev_data in buffered:
+        def _runner() -> None:
+            try:
+                run_multi_agent_turn(
+                    db=db,
+                    company_id=company.company_id,
+                    user_id=None,
+                    session_id=session_id,
+                    question=payload.message,
+                    source_channel="external_widget",
+                    allow_memory_write=False,
+                    allowed_routes=allowed_routes,
+                    on_event=_on_event,
+                    vector_store=vs,
+                    settings=cfg,
+                )
+            except Exception as exc:  # noqa: BLE001 - always emit clean SSE error instead of raw disconnect
+                _LOGGER.warning("External widget stream failed: %s", sanitize_error(exc))
+                event_q.put(("error", {"detail": "Unable to complete response right now. Please retry."}))
+            finally:
+                event_q.put(None)
+
+        worker = threading.Thread(target=_runner, daemon=True)
+        worker.start()
+        while True:
+            try:
+                item = event_q.get(timeout=10.0)
+            except queue.Empty:
+                yield ": keepalive\n\n"
+                continue
+            if item is None:
+                break
+            ev_name, ev_data = item
             yield _format_sse(ev_name, ev_data)
+        worker.join(timeout=1.0)
 
     return StreamingResponse(
         _event_generator(),

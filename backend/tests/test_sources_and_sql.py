@@ -248,12 +248,12 @@ def test_database_source_encrypts_credentials_with_fernet_vault(
     seeded_users: dict[str, User],
 ) -> None:
     _ = seeded_users
-    member_h = _bearer(client, "member@acme.test")
+    admin_h = _bearer(client, "admin@acme.test")
     secret_url = "postgresql+psycopg://readonly_user:SuperSecretPass99@erp.acme.internal:5432/erp"
 
     resp = client.post(
         "/sources/database",
-        headers=member_h,
+        headers=admin_h,
         json={"name": "Acme ERP Read-Only", "connection_url": secret_url, "dialect": "postgresql"},
     )
     assert resp.status_code == 201

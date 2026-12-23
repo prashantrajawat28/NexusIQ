@@ -10,7 +10,7 @@ import re
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 from app.core.permissions import Role
 
@@ -440,10 +440,56 @@ class ExternalConfigResponse(BaseModel):
     agent_scope: dict[str, Any] = Field(default_factory=dict)
 
 
+class WidgetBrandingConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bot_name: str = Field(default="NexusIQ Assistant", min_length=1, max_length=80)
+    primary_color: str = Field(default="#2563EB", pattern=r"^#[0-9a-fA-F]{6}$")
+    theme: Literal["light", "dark", "auto"] = "light"
+    position: Literal["right", "left"] = "right"
+    launcher_icon: Literal["orb", "chat", "sparkle", "help"] = "orb"
+    avatar_url: str = Field(default="", max_length=512)
+
+    @field_validator("avatar_url")
+    @classmethod
+    def _validate_https_avatar(cls, v: str) -> str:
+        cleaned = (v or "").strip()
+        if cleaned and not cleaned.lower().startswith("https://"):
+            raise ValueError("avatar_url must use https:// (or be left blank).")
+        return cleaned
+
+
+class WidgetBehaviorConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    welcome_message: str = Field(
+        default="Hi! How can I help you today?", min_length=1, max_length=500
+    )
+    starter_questions: list[str] = Field(default_factory=list, max_length=4)
+    auto_open: bool = False
+
+    @field_validator("starter_questions")
+    @classmethod
+    def _validate_starters(cls, items: list[str]) -> list[str]:
+        return [s.strip()[:140] for s in items if s and s.strip()][:4]
+
+
+class WidgetAgentScopeConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    allowed_routes: list[Literal["conversation", "documents", "database", "both"]] = Field(
+        default_factory=lambda: ["conversation", "documents"],
+        min_length=1,
+        max_length=4,
+    )
+
+
 class WidgetConfigUpdateRequest(BaseModel):
-    branding: dict[str, Any] = Field(default_factory=dict)
-    behavior: dict[str, Any] = Field(default_factory=dict)
-    agent_scope: dict[str, Any] = Field(default_factory=dict)
+    model_config = ConfigDict(extra="forbid")
+
+    branding: WidgetBrandingConfig = Field(default_factory=WidgetBrandingConfig)
+    behavior: WidgetBehaviorConfig = Field(default_factory=WidgetBehaviorConfig)
+    agent_scope: WidgetAgentScopeConfig | None = None
 
 
 class ExternalChatRequest(BaseModel):

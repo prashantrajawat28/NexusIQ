@@ -15,6 +15,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.logging import company_id_var
 from app.core.security import TokenError, decode_access_token
 from app.db.session import get_db
 from app.db.tables import Company, User
@@ -120,6 +121,7 @@ def get_current_user(
             detail="Tenant company is suspended.",
         )
 
+    company_id_var.set(user.company_id)
     return user
 
 

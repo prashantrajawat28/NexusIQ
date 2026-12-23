@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import time
 from typing import Protocol
 
 import httpx
@@ -129,26 +130,42 @@ class GeminiEmbedder:
             )
         return self._model
 
-    def _embed_one(self, text: str) -> list[float]:
-        model_id = self._resolve_model()
+    def _embed_one(self, client: httpx.Client, model_id: str, text: str) -> list[float]:
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{model_id}:embedContent"
         )
-        with httpx.Client(timeout=45.0) as client:
-            resp = client.post(
-                url,
-                headers={"x-goog-api-key": self._api_key},
-                json={"content": {"parts": [{"text": text}]}},
-            )
-            resp.raise_for_status()
-            return list(resp.json()["embedding"]["values"])
+        max_retries = 3
+        for attempt in range(max_retries + 1):
+            try:
+                resp = client.post(
+                    url,
+                    headers={"x-goog-api-key": self._api_key},
+                    json={"content": {"parts": [{"text": text}]}},
+                )
+                if resp.status_code in {429, 500, 502, 503, 504} and attempt < max_retries:
+                    time.sleep(0.5 * (2**attempt))
+                    continue
+                resp.raise_for_status()
+                return list(resp.json()["embedding"]["values"])
+            except (httpx.TimeoutException, httpx.ConnectError):
+                if attempt < max_retries:
+                    time.sleep(0.5 * (2**attempt))
+                    continue
+                raise
+        raise RuntimeError("Gemini embedding retries exhausted.")
 
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
-        return [self._embed_one(t) for t in texts]
+        if not texts:
+            return []
+        model_id = self._resolve_model()
+        with httpx.Client(timeout=45.0) as client:
+            return [self._embed_one(client, model_id, t) for t in texts]
 
     def embed_query(self, query: str) -> list[float]:
-        return self._embed_one(query)
+        model_id = self._resolve_model()
+        with httpx.Client(timeout=45.0) as client:
+            return self._embed_one(client, model_id, query)
 
 
 def get_embedder(settings: Settings | None = None) -> EmbeddingProviderProtocol:

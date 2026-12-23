@@ -4,6 +4,7 @@ and V2 Self-Healing SQL retry loop.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,8 +41,9 @@ def execute_duckdb_query(
     raw_sql: str,
     table_parquet_map: dict[str, str],
     max_rows: int = 500,
+    timeout_seconds: float = 5.0,
 ) -> SQLExecutionResult:
-    """Validate SQL through `sqlglot` AST gates and execute over tenant Parquet views."""
+    """Validate SQL through `sqlglot` AST gates and execute inside a locked-down DuckDB sandbox."""
     allowed_tables = set(table_parquet_map.keys())
     validated = validate_sql(
         raw_sql,
@@ -51,15 +53,31 @@ def execute_duckdb_query(
     )
 
     con = duckdb.connect(":memory:")
+    timer: threading.Timer | None = None
     try:
-        for table_name, parquet_path in table_parquet_map.items():
-            if not Path(parquet_path).is_file():
-                continue
+        loaded_tables: set[str] = set()
+        for table_name in validated.referenced_tables:
+            parquet_path = table_parquet_map.get(table_name)
+            if not parquet_path or not Path(parquet_path).is_file():
+                raise SQLSafetyError(
+                    f"Dataset file for table '{table_name}' is unavailable on disk. Please re-upload the spreadsheet."
+                )
             escaped_path = str(parquet_path).replace("'", "''")
             escaped_table = table_name.replace('"', '""')
             con.execute(
-                f'CREATE VIEW "{escaped_table}" AS SELECT * FROM read_parquet(\'{escaped_path}\')'
+                f'CREATE TABLE "{escaped_table}" AS SELECT * FROM read_parquet(\'{escaped_path}\')'
             )
+            loaded_tables.add(table_name)
+
+        # Lock down DuckDB BEFORE running validated SQL: zero filesystem/network access + resource caps
+        con.execute("SET memory_limit = '64MB'")
+        con.execute("SET threads = 1")
+        con.execute("SET enable_external_access = false")
+        con.execute("SET lock_configuration = true")
+
+        timer = threading.Timer(timeout_seconds, con.interrupt)
+        timer.daemon = True
+        timer.start()
 
         cursor = con.execute(validated.sql)
         col_names = [desc[0] for desc in (cursor.description or [])]
@@ -78,6 +96,8 @@ def execute_duckdb_query(
             error_history=[],
         )
     finally:
+        if timer is not None:
+            timer.cancel()
         con.close()
 
 

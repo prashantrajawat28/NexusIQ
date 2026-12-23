@@ -47,7 +47,7 @@ def test_api_keys_crud_and_rbac(client: TestClient, seeded_users: dict[str, User
     assert create_resp.status_code == 201, create_resp.text
     created = create_resp.json()
     assert created["raw_key"].startswith("nx_live_")
-    assert created["key_hash"].startswith("sha256:")
+    assert "key_hash" not in created
     assert created["status"] == "active"
 
     # List returns hashed key only (no raw_key field)

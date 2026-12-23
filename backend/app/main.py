@@ -30,7 +30,7 @@ from app.api.routes import (
     users,
 )
 from app.core.config import Settings, get_settings
-from app.core.logging import configure_logging, request_id_var
+from app.core.logging import company_id_var, configure_logging, request_id_var
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -98,9 +98,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request_id = request.headers.get("x-request-id") or uuid.uuid4().hex
         request.state.request_id = request_id
         token = request_id_var.set(request_id)
+        co_token = company_id_var.set("-")
         try:
             response = await call_next(request)
         finally:
+            company_id_var.reset(co_token)
             request_id_var.reset(token)
         response.headers["X-Request-ID"] = request_id
         response.headers["X-Content-Type-Options"] = "nosniff"

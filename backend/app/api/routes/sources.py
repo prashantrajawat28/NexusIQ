@@ -4,14 +4,17 @@ Business Glossary (`source_aliases`), and Guarded SQL execution (`POST /sources/
 
 from __future__ import annotations
 
+import ipaddress
 import shutil
+import socket
 import uuid
 from pathlib import Path
 
 import duckdb
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from sqlalchemy import create_engine, select, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.api.schemas import (
@@ -27,6 +30,7 @@ from app.api.schemas import (
 )
 from app.core.config import get_settings
 from app.core.crypto import SecretVault, mask_hint
+from app.core.logging import sanitize_error
 from app.core.permissions import require_chat, require_manage_sources
 from app.db.session import get_db
 from app.db.tables import DataSource, SourceAlias, SourceCredential, TabularDataset, User
@@ -34,10 +38,83 @@ from app.services.audit import extract_client_ip, record_audit_event
 from app.services.chart_generator import build_chart_spec
 from app.services.duckdb_executor import execute_duckdb_query
 from app.services.sql_safety import SQLSafetyError
-from app.services.storage import data_root, sanitize_filename
+from app.services.storage import data_root, read_upload_limited, sanitize_filename
 from app.services.tabular_loader import compile_spreadsheet_to_parquet
+from app.services.url_importer import URLImportError, _validate_ip_address
 
 router = APIRouter(prefix="/sources", tags=["sources"])
+
+_ALLOWED_DB_BACKENDS = frozenset({"postgresql", "mysql", "mariadb", "mssql", "oracle"})
+
+
+def _require_admin_for_db_source(actor: User) -> None:
+    if actor.role not in {"admin", "super_admin"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only admins can connect or test external database sources.",
+        )
+
+
+def _validate_database_connection_url(conn_url: str, *, resolve_dns: bool) -> None:
+    """Block SQLite local files, localhost, and non-public/RFC1918 targets (SSRF defense)."""
+    try:
+        url = make_url(conn_url.strip())
+    except ArgumentError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid database connection URL.",
+        ) from exc
+
+    backend = (url.get_backend_name() or "").lower()
+    if backend not in _ALLOWED_DB_BACKENDS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported or disallowed database driver '{backend}'. SQLite/local file connectors are blocked.",
+        )
+
+    host = (url.host or "").strip().lower()
+    if not host or host in {"localhost", "localhost.localdomain"} or host.endswith(".localhost"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Database host must be a non-local remote hostname or public IP.",
+        )
+
+    # Check literal IP immediately
+    parsed_ip = None
+    try:
+        parsed_ip = ipaddress.ip_address(host)
+    except ValueError:
+        parsed_ip = None
+
+    if parsed_ip is not None:
+        try:
+            _validate_ip_address(host)
+        except URLImportError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        return
+
+    if resolve_dns:
+        port = url.port or 5432
+        try:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except socket.gaierror as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Could not resolve database hostname '{host}'.",
+            ) from exc
+        if not infos:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Database hostname '{host}' did not resolve to any IP.",
+            )
+        for info in infos:
+            if info[4]:
+                try:
+                    _validate_ip_address(str(info[4][0]))
+                except URLImportError as exc:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+                    ) from exc
 
 
 def _to_source_public(db: Session, src: DataSource) -> DataSourcePublic:
@@ -106,7 +183,10 @@ async def upload_spreadsheet(
     """Clean uploaded `.csv`/`.xlsx`, compile sheets to Parquet, and register for DuckDB."""
     settings = get_settings()
     safe_name = sanitize_filename(file.filename or "dataset.csv")
-    content = await file.read()
+    max_bytes = settings.max_upload_size_mb * 1024 * 1024
+    content = await read_upload_limited(
+        file, max_bytes=max_bytes, max_mb_label=settings.max_upload_size_mb
+    )
     if not content:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded spreadsheet is empty."
@@ -196,6 +276,8 @@ def connect_database(
     db: Session = Depends(get_db),
 ) -> DataSourcePublic:
     """Register an external read-only SQL database with Fernet-encrypted credentials."""
+    _require_admin_for_db_source(actor)
+    _validate_database_connection_url(payload.connection_url, resolve_dns=False)
     settings = get_settings()
     vault = SecretVault.from_settings(settings)
     encrypted_secret = vault.encrypt_json({"connection_url": payload.connection_url})
@@ -278,6 +360,7 @@ def test_source(
         )
 
     if src.source_type == "database":
+        _require_admin_for_db_source(actor)
         cred = db.scalar(
             select(SourceCredential).where(SourceCredential.source_id == src.source_id)
         )
@@ -288,7 +371,17 @@ def test_source(
         vault = SecretVault.from_settings(get_settings())
         secret_data = vault.decrypt_json(cred.secret)
         conn_url = str(secret_data["connection_url"])
-        engine = create_engine(conn_url, pool_pre_ping=True)
+        _validate_database_connection_url(conn_url, resolve_dns=True)
+        parsed_url = make_url(conn_url)
+        connect_args: dict[str, object] = {}
+        if parsed_url.get_backend_name() == "postgresql":
+            connect_args = {
+                "connect_timeout": 5,
+                "options": "-c default_transaction_read_only=on -c statement_timeout=5000",
+            }
+        elif parsed_url.get_backend_name() in {"mysql", "mariadb"}:
+            connect_args = {"connect_timeout": 5}
+        engine = create_engine(conn_url, pool_pre_ping=True, connect_args=connect_args)
         try:
             with engine.connect() as conn:
                 conn.execute(text("SELECT 1"))
@@ -297,7 +390,9 @@ def test_source(
             )
         except (SQLAlchemyError, OSError) as exc:
             return SourceTestResponse(
-                source_id=source_id, ok=False, detail=f"Connection failed: {exc}"
+                source_id=source_id,
+                ok=False,
+                detail=f"Connection failed: {sanitize_error(exc)}",
             )
         finally:
             engine.dispose()

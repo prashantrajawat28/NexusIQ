@@ -18,6 +18,7 @@ from app.api.schemas import (
 )
 from app.core.config import Settings, get_settings
 from app.core.permissions import get_current_user, permissions_for_role
+from app.core.rate_limit import ARGON2_SEMAPHORE, enforce_rate_limit
 from app.core.security import (
     RefreshTokenReplayError,
     TokenError,
@@ -52,7 +53,7 @@ def _to_auth_me(user: User) -> AuthMeResponse:
 
 
 def _set_refresh_cookie(response: Response, raw_token: str, settings: Settings) -> None:
-    """Attach the opaque refresh token inside an httpOnly cookie scoped to /auth."""
+    """Attach the opaque refresh token inside an httpOnly cookie."""
     response.set_cookie(
         key=settings.refresh_cookie_name,
         value=raw_token,
@@ -60,14 +61,14 @@ def _set_refresh_cookie(response: Response, raw_token: str, settings: Settings) 
         secure=settings.cookie_secure,
         samesite=settings.cookie_samesite,
         max_age=settings.refresh_token_expire_days * 86400,
-        path="/auth",
+        path=settings.cookie_path,
     )
 
 
 def _clear_refresh_cookie(response: Response, settings: Settings) -> None:
     response.delete_cookie(
         key=settings.refresh_cookie_name,
-        path="/auth",
+        path=settings.cookie_path,
         httponly=True,
         secure=settings.cookie_secure,
         samesite=settings.cookie_samesite,
@@ -97,10 +98,21 @@ def login(
 ) -> TokenResponse:
     """Authenticate email + Argon2id password, mint access JWT + httpOnly refresh cookie."""
     settings = get_settings()
+    client_ip = extract_client_ip(request) or "unknown"
+    if settings.app_env != "test":
+        enforce_rate_limit(
+            bucket=f"login:{client_ip}",
+            limit_per_minute=20,
+            detail="Too many login attempts. Please wait a minute and try again.",
+        )
+
     normalized_email = payload.email.strip().lower()
     user = db.scalar(select(User).where(User.email == normalized_email))
 
-    if user is None or not verify_password(payload.password, user.password_hash):
+    with ARGON2_SEMAPHORE:
+        valid_pw = user is not None and verify_password(payload.password, user.password_hash)
+
+    if not valid_pw or user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",

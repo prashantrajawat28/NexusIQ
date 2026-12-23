@@ -8,6 +8,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
+from app.core.logging import sanitize_error
 from app.db.base import utc_now
 from app.db.tables import Document, DocumentChunk, DocumentPage, IngestionJob
 from app.services.chunker import build_contextual_chunks
@@ -144,7 +145,7 @@ def process_ingestion_job(
             doc_ref.status = "failed"
         if job_ref is not None:
             job_ref.status = "failed"
-            job_ref.error_message = str(exc)[:2000]
+            job_ref.error_message = sanitize_error(exc)
             job_ref.progress_note = "Ingestion failed"
             job_ref.heartbeat_at = utc_now()
             db.commit()

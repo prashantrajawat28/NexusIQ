@@ -415,23 +415,32 @@ class GeminiLLM:
                 self.last_usage or "n/a",
             )
             return result
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code not in {404, 429, 500, 502, 503, 504}:
+        except (httpx.HTTPStatusError, httpx.TimeoutException, httpx.ConnectError) as exc:
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code not in {
+                404,
+                429,
+                500,
+                502,
+                503,
+                504,
+            }:
                 raise
+            is_rate_limited = isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429
             _LOGGER.warning(
-                "Gemini model '%s' returned HTTP %d (%s); failing over to next active model.",
+                "Gemini model '%s' failed (%s); failing over to next active model.",
                 chosen,
-                exc.response.status_code,
                 sanitize_error(exc),
             )
+            if is_rate_limited:
+                time.sleep(0.75)
             refreshed = discover_gemini_models(
                 self._api_key,
                 method="generateContent",
-                force_refresh=True,
+                force_refresh=isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 404,
             )
             tried = {chosen}
             last_exc: Exception = exc
-            for _attempt in range(2):
+            for attempt in range(2):
                 candidates = [m for m in refreshed if m not in tried]
                 if not candidates:
                     break
@@ -456,15 +465,24 @@ class GeminiLLM:
                         fallback_model,
                     )
                     return result
-                except httpx.HTTPStatusError as retry_exc:
+                except (httpx.HTTPStatusError, httpx.TimeoutException, httpx.ConnectError) as retry_exc:
                     last_exc = retry_exc
-                    if retry_exc.response.status_code not in {404, 429, 500, 502, 503, 504}:
+                    if isinstance(retry_exc, httpx.HTTPStatusError) and retry_exc.response.status_code not in {
+                        404,
+                        429,
+                        500,
+                        502,
+                        503,
+                        504,
+                    }:
                         raise
                     _LOGGER.warning(
-                        "Gemini failover model '%s' also returned HTTP %d; trying next candidate.",
+                        "Gemini failover model '%s' also failed (%s); trying next candidate.",
                         fallback_model,
-                        retry_exc.response.status_code,
+                        sanitize_error(retry_exc),
                     )
+                    if isinstance(retry_exc, httpx.HTTPStatusError) and retry_exc.response.status_code == 429:
+                        time.sleep(0.75 * (attempt + 1))
             raise last_exc
 
     def count_tokens(self, text: str) -> int | None:

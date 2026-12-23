@@ -152,13 +152,6 @@
         }
         mountWidget(key);
       });
-
-      // Optional: support ?key=nx_live_... in the URL
-      const urlKey = new URLSearchParams(window.location.search).get('key');
-      if (urlKey) {
-        input.value = urlKey;
-        mountWidget(urlKey);
-      }
     </script>
   </body>
 </html>

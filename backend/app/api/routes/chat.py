@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
+import queue
+import threading
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -21,7 +24,9 @@ from app.api.schemas import (
     HitlApproveRequest,
 )
 from app.core.config import get_settings
+from app.core.logging import sanitize_error
 from app.core.permissions import require_chat
+from app.core.rate_limit import enforce_rate_limit
 from app.db.session import get_db
 from app.db.tables import ChatMessage, HitlApproval, User
 from app.graph.multi_agent_graph import run_multi_agent_turn
@@ -29,6 +34,7 @@ from app.services.audit import extract_client_ip, record_audit_event
 from app.services.vector_store import get_vector_store
 
 router = APIRouter(prefix="/chat", tags=["chat"])
+_LOGGER = logging.getLogger(__name__)
 
 
 def _format_sse(event: str, data: dict[str, Any]) -> str:
@@ -77,6 +83,9 @@ def chat_sync(
     db: Session = Depends(get_db),
 ) -> ChatResponse:
     """Execute one LangGraph multi-agent turn synchronously and persist chat history."""
+    cfg = get_settings()
+    if cfg.app_env != "test":
+        enforce_rate_limit(bucket=f"chat:user:{actor.id}", limit_per_minute=60)
     session_id = (payload.session_id or "").strip() or f"sess_{uuid.uuid4().hex[:16]}"
     result = run_multi_agent_turn(
         db=db,
@@ -87,7 +96,7 @@ def chat_sync(
         source_channel="web",
         allow_memory_write=True,
         vector_store=get_vector_store(),
-        settings=get_settings(),
+        settings=cfg,
     )
     _persist_turn(
         db,
@@ -121,38 +130,59 @@ def chat_stream(
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
     """Stream real-time SSE events (`stage`, `reasoning`, `sql`, `chart_spec`, `citations`, `token`, `done`)."""
+    cfg = get_settings()
+    if cfg.app_env != "test":
+        enforce_rate_limit(bucket=f"chat:user:{actor.id}", limit_per_minute=60)
     session_id = (payload.session_id or "").strip() or f"sess_{uuid.uuid4().hex[:16]}"
     vs = get_vector_store()
-    cfg = get_settings()
 
     def _event_generator() -> Iterator[str]:
-        buffered: list[tuple[str, dict[str, Any]]] = []
+        event_q: queue.Queue[tuple[str, dict[str, Any]] | None] = queue.Queue()
 
         def _on_event(name: str, data: dict[str, Any]) -> None:
-            buffered.append((name, data))
+            event_q.put((name, data))
 
-        result = run_multi_agent_turn(
-            db=db,
-            company_id=actor.company_id,
-            user_id=actor.id,
-            session_id=session_id,
-            question=payload.message,
-            source_channel="web",
-            allow_memory_write=True,
-            on_event=_on_event,
-            vector_store=vs,
-            settings=cfg,
-        )
-        _persist_turn(
-            db,
-            company_id=actor.company_id,
-            user_id=actor.id,
-            session_id=session_id,
-            question=payload.message,
-            result=dict(result),
-        )
-        for ev_name, ev_data in buffered:
+        def _runner() -> None:
+            try:
+                result = run_multi_agent_turn(
+                    db=db,
+                    company_id=actor.company_id,
+                    user_id=actor.id,
+                    session_id=session_id,
+                    question=payload.message,
+                    source_channel="web",
+                    allow_memory_write=True,
+                    on_event=_on_event,
+                    vector_store=vs,
+                    settings=cfg,
+                )
+                _persist_turn(
+                    db,
+                    company_id=actor.company_id,
+                    user_id=actor.id,
+                    session_id=session_id,
+                    question=payload.message,
+                    result=dict(result),
+                )
+            except Exception as exc:  # noqa: BLE001 - emit structured SSE error instead of raw disconnect
+                _LOGGER.warning("Chat stream failed: %s", sanitize_error(exc))
+                event_q.put(("error", {"detail": "Unable to complete response right now. Please retry."}))
+            finally:
+                event_q.put(None)
+
+        worker = threading.Thread(target=_runner, daemon=True)
+        worker.start()
+        while True:
+            try:
+                item = event_q.get(timeout=10.0)
+            except queue.Empty:
+                yield ": keepalive\n\n"
+                continue
+            if item is None:
+                break
+            ev_name, ev_data = item
             yield _format_sse(ev_name, ev_data)
+        worker.join(timeout=1.0)
 
     return StreamingResponse(
         _event_generator(),
@@ -250,12 +280,19 @@ def approve_hitl_action(
     db: Session = Depends(get_db),
 ) -> HitlApproval:
     """Approve or reject a pending HITL write/mutation tool checkpoint."""
-    row = db.scalar(
-        select(HitlApproval).where(
-            HitlApproval.action_id == payload.action_id,
-            HitlApproval.company_id == actor.company_id,
+    if actor.role == "viewer":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Viewers cannot approve or modify HITL write actions.",
         )
+
+    stmt = select(HitlApproval).where(
+        HitlApproval.action_id == payload.action_id,
+        HitlApproval.company_id == actor.company_id,
     )
+    if actor.role not in {"admin", "super_admin"}:
+        stmt = stmt.where(HitlApproval.user_id == actor.id)
+    row = db.scalar(stmt)
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="HITL action not found.")
     if row.status != "pending":
