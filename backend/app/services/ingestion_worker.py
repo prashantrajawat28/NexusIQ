@@ -86,7 +86,21 @@ def process_ingestion_job(
             is_private=doc.is_private,
             uploaded_by_user_id=doc.uploaded_by_user_id,
         )
-        for chunk in chunks:
+
+        update_job_progress(
+            db,
+            job,
+            progress_pct=85,
+            progress_note=f"Embedding & indexing {len(chunks)} chunks into ChromaDB",
+        )
+        store.delete_by_doc_id(doc.doc_id)
+        vectors: list[list[float]] = []
+        active_model = getattr(emb, "model_name", type(emb).__name__)
+        if chunks:
+            vectors = emb.embed_texts([c.enriched_text for c in chunks])
+
+        for idx, chunk in enumerate(chunks):
+            vec = vectors[idx] if idx < len(vectors) else None
             db.add(
                 DocumentChunk(
                     chunk_id=chunk.chunk_id,
@@ -98,19 +112,14 @@ def process_ingestion_job(
                     context_header=chunk.context_header,
                     raw_text=chunk.raw_text,
                     enriched_text=chunk.enriched_text,
+                    embedding_json=vec,
+                    embedding_model=active_model if vec is not None else None,
+                    embedding_dim=len(vec) if vec is not None else None,
                 )
             )
         db.commit()
 
-        update_job_progress(
-            db,
-            job,
-            progress_pct=85,
-            progress_note=f"Embedding & indexing {len(chunks)} chunks into ChromaDB",
-        )
-        store.delete_by_doc_id(doc.doc_id)
         if chunks:
-            vectors = emb.embed_texts([c.enriched_text for c in chunks])
             store.upsert_chunks(chunks=chunks, embeddings=vectors)
 
         doc.status = "ready"

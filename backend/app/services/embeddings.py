@@ -27,6 +27,9 @@ _GEMINI_EMBED_PRIORITY: tuple[str, ...] = (
 
 
 class EmbeddingProviderProtocol(Protocol):
+    @property
+    def model_name(self) -> str: ...
+
     def embed_texts(self, texts: list[str]) -> list[list[float]]: ...
 
     def embed_query(self, query: str) -> list[float]: ...
@@ -42,6 +45,10 @@ class LocalHashEmbedder:
 
     def __init__(self, dimensions: int = 256) -> None:
         self._dim = dimensions
+
+    @property
+    def model_name(self) -> str:
+        return f"local_hash:{self._dim}"
 
     def _embed_one(self, text: str) -> list[float]:
         vec = [0.0] * self._dim
@@ -78,6 +85,10 @@ class OpenAIEmbedder:
         self._api_key = api_key
         self._model = model
 
+    @property
+    def model_name(self) -> str:
+        return f"openai:{self._model}"
+
     def embed_texts(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
@@ -102,6 +113,10 @@ class GeminiEmbedder:
     def __init__(self, *, api_key: str, model: str) -> None:
         self._api_key = api_key
         self._model = model.strip().removeprefix("models/")
+
+    @property
+    def model_name(self) -> str:
+        return f"gemini:{self._resolve_model()}"
 
     def _resolve_model(self) -> str:
         available = discover_gemini_models(self._api_key, method="embedContent")

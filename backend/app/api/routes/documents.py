@@ -86,6 +86,15 @@ def _get_scoped_document(db: Session, actor: User, doc_id: str) -> Document:
     return doc
 
 
+def _enforce_public_publish_permission(actor: User, is_private: bool) -> None:
+    """Only admin/super_admin may publish company-wide public content visible to website widgets."""
+    if not is_private and actor.role not in {"admin", "super_admin"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only admins can publish public company-wide content. Set is_private=true to upload privately.",
+        )
+
+
 @router.post(
     "/upload",
     response_model=DocumentUploadResponse,
@@ -100,6 +109,7 @@ async def upload_document(
     db: Session = Depends(get_db),
 ) -> DocumentUploadResponse:
     """Accept PDF/DOCX/TXT/MD upload and queue an async ingestion job (`202 Accepted`)."""
+    _enforce_public_publish_permission(actor, is_private)
     settings = get_settings()
     raw_name = file.filename or "document.txt"
     safe_name = sanitize_filename(raw_name)
@@ -194,6 +204,7 @@ def import_document_from_url(
     db: Session = Depends(get_db),
 ) -> DocumentUploadResponse:
     """SSRF-hardened web page import. Re-importing the same URL replaces its old chunks."""
+    _enforce_public_publish_permission(actor, payload.is_private)
     settings = get_settings()
     try:
         page = fetch_and_extract_url(payload.url)
@@ -208,12 +219,24 @@ def import_document_from_url(
     safe_name = safe_base if safe_base.lower().endswith(".md") else f"{safe_base}.md"
     content_bytes = page.markdown_content.encode("utf-8")
 
-    existing = db.scalar(
-        select(Document).where(
-            Document.company_id == actor.company_id,
-            Document.source_url == page.source_url,
+    # Scope re-import lookup strictly so a private import can NEVER overwrite or privatize a public page
+    if payload.is_private:
+        existing = db.scalar(
+            select(Document).where(
+                Document.company_id == actor.company_id,
+                Document.source_url == page.source_url,
+                Document.is_private.is_(True),
+                Document.uploaded_by_user_id == actor.id,
+            )
         )
-    )
+    else:
+        existing = db.scalar(
+            select(Document).where(
+                Document.company_id == actor.company_id,
+                Document.source_url == page.source_url,
+                Document.is_private.is_(False),
+            )
+        )
     replaced_existing = existing is not None
 
     if existing is not None:

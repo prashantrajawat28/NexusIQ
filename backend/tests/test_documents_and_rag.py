@@ -55,6 +55,7 @@ def test_pdf_upload_worker_contextual_chunking_audit_and_search(
     test_settings: Settings,
 ) -> None:
     _ = seeded_users
+    admin_h = _bearer(client, "admin@acme.test")
     member_h = _bearer(client, "member@acme.test")
     viewer_h = _bearer(client, "viewer@acme.test")
     globex_viewer_h = _bearer(client, "viewer@globex.test")
@@ -69,10 +70,10 @@ def test_pdf_upload_worker_contextual_chunking_audit_and_search(
     assert r_viewer_up.status_code == 403
     assert client.get("/documents", headers=viewer_h).status_code == 403
 
-    # Member uploads PDF -> 202 Accepted non-blocking
+    # Admin publishes company-wide public PDF -> 202 Accepted non-blocking
     r_up = client.post(
         "/documents/upload",
-        headers=member_h,
+        headers=admin_h,
         files={"file": ("vendor_contract.pdf", pdf_bytes, "application/pdf")},
         data={"is_private": "false"},
     )
@@ -234,6 +235,7 @@ def test_stale_worker_heartbeat_recovery(
         "/documents/upload",
         headers=member_h,
         files={"file": ("handbook.txt", b"Onboarding handbook content.", "text/plain")},
+        data={"is_private": "true"},
     )
     job_id = r_up.json()["job_id"]
 

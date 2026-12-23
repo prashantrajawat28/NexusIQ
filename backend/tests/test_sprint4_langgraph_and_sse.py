@@ -289,7 +289,7 @@ def test_langgraph_routes_conversation_documents_database_and_multihop(
     seeded_users: dict[str, User],
 ) -> None:
     _ = seeded_users
-    token = _login(client, "member@acme.test")
+    token = _login(client, "admin@acme.test")
     headers = {"Authorization": f"Bearer {token}"}
 
     # 4a. Conversation route

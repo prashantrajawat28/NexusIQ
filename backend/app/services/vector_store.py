@@ -14,13 +14,16 @@ from __future__ import annotations
 
 import math
 import re
+import time
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import chromadb
+import httpx
 
 from app.core.config import Settings, get_settings
 from app.services.chunker import PreparedChunk
@@ -161,19 +164,52 @@ class VectorStore:
     def count(self) -> int:
         return int(self._collection.count())
 
-    def rehydrate_from_db(self, db: Any, embedder: Any) -> int:
-        """Rebuild local ChromaDB vectors from persistent PostgreSQL `document_chunks`.
+    def list_ids(self) -> set[str]:
+        if self._collection.count() == 0:
+            return set()
+        result = self._collection.get(include=[])
+        return set(result.get("ids") or [])
 
-        Ensures uploaded PDFs and imported web pages survive ephemeral disk resets
-        (such as Render Free Tier restarts/redeploys) without requiring manual re-upload.
+    @staticmethod
+    def _embed_with_backoff(
+        embedder: Any,
+        texts: list[str],
+        *,
+        max_retries: int = 4,
+        base_delay: float = 0.5,
+    ) -> list[list[float]]:
+        for attempt in range(max_retries + 1):
+            try:
+                return embedder.embed_texts(texts)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 429 and attempt < max_retries:
+                    time.sleep(base_delay * (2**attempt))
+                    continue
+                raise
+        return []
+
+    def rehydrate_from_db(
+        self,
+        db: Any,
+        embedder: Any,
+        *,
+        batch_size: int = 16,
+        on_before_upsert: Callable[[list[str]], None] | None = None,
+    ) -> dict[str, int]:
+        """Synchronize ChromaDB with persistent PostgreSQL `document_chunks` via chunk-ID set diff.
+
+        - Removes stale ChromaDB IDs that no longer exist (or belong to non-ready docs) in Postgres.
+        - Reuses persisted `(embedding_json, embedding_model, embedding_dim)` for zero API calls.
+        - Backfills missing or mismatched-model embeddings in small batches with 429 backoff and
+          persists them back to Postgres so each chunk is paid for only once.
+        - Re-verifies chunk existence in Postgres right before each upsert so concurrent deletes
+          or re-imports during restoration can never resurrect stale chunks.
         """
-        if self._collection.count() > 0:
-            return 0
-
         from sqlalchemy import select
 
         from app.db.tables import Document, DocumentChunk, DocumentPage
 
+        chroma_ids = self.list_ids()
         rows = list(
             db.execute(
                 select(DocumentChunk, Document)
@@ -182,9 +218,18 @@ class VectorStore:
                 .order_by(DocumentChunk.id.asc())
             ).all()
         )
-        if not rows:
-            return 0
+        pg_ids = {chunk_row.chunk_id for chunk_row, _doc in rows}
 
+        # 1. Prune stale ChromaDB IDs no longer present as ready rows in Postgres
+        stale_ids = sorted(chroma_ids - pg_ids)
+        if stale_ids:
+            self._collection.delete(ids=stale_ids)
+            chroma_ids -= set(stale_ids)
+
+        if not rows:
+            return {"restored": 0, "reembedded": 0, "pruned": len(stale_ids)}
+
+        active_model = getattr(embedder, "model_name", type(embedder).__name__)
         doc_ids = {doc_row.doc_id for _c, doc_row in rows}
         page_images: dict[tuple[str, int], str | None] = {}
         for page_row in db.scalars(
@@ -192,10 +237,19 @@ class VectorStore:
         ).all():
             page_images[(page_row.doc_id, page_row.page_number)] = page_row.image_id
 
-        prepared: list[PreparedChunk] = []
+        # 2. Snapshot candidate rows missing from ChromaDB OR stored under a different model/dim
+        to_sync: list[tuple[PreparedChunk, list[float] | None, bool]] = []
         for chunk_row, doc_row in rows:
-            prepared.append(
-                PreparedChunk(
+            stored_vec = chunk_row.embedding_json
+            valid_stored = (
+                isinstance(stored_vec, list)
+                and len(stored_vec) > 0
+                and chunk_row.embedding_model == active_model
+                and chunk_row.embedding_dim == len(stored_vec)
+            )
+            needs_reembed = not valid_stored
+            if chunk_row.chunk_id not in chroma_ids or needs_reembed:
+                prepared = PreparedChunk(
                     chunk_id=chunk_row.chunk_id,
                     doc_id=chunk_row.doc_id,
                     company_id=chunk_row.company_id,
@@ -210,15 +264,78 @@ class VectorStore:
                     is_private=bool(doc_row.is_private),
                     uploaded_by_user_id=doc_row.uploaded_by_user_id,
                 )
+                to_sync.append((prepared, stored_vec if valid_stored else None, needs_reembed))
+
+        if not to_sync:
+            return {"restored": 0, "reembedded": 0, "pruned": len(stale_ids)}
+
+        restored_total = 0
+        reembedded_total = 0
+        for start in range(0, len(to_sync), batch_size):
+            batch = to_sync[start : start + batch_size]
+            batch_ids = [prep.chunk_id for prep, _vec, _need in batch]
+
+            # Embed only rows missing a valid vector for the active model
+            reembed_indices = [idx for idx, (_prep, _vec, need) in enumerate(batch) if need]
+            new_vectors_by_idx: dict[int, list[float]] = {}
+            if reembed_indices:
+                texts = [batch[idx][0].enriched_text for idx in reembed_indices]
+                computed = self._embed_with_backoff(embedder, texts)
+                for idx, vec in zip(reembed_indices, computed, strict=True):
+                    new_vectors_by_idx[idx] = vec
+
+            # Optional test hook to simulate a concurrent delete or re-import mid-restore
+            if on_before_upsert is not None:
+                on_before_upsert(batch_ids)
+
+            # Re-check Postgres right before writing so deleted/replaced chunks never resurrect
+            db.expire_all()
+            still_valid_ids = set(
+                db.scalars(
+                    select(DocumentChunk.chunk_id)
+                    .join(Document, Document.doc_id == DocumentChunk.doc_id)
+                    .where(
+                        Document.status == "ready",
+                        DocumentChunk.chunk_id.in_(batch_ids),
+                    )
+                ).all()
             )
 
-        batch_size = 32
-        total = 0
-        for start in range(0, len(prepared), batch_size):
-            batch = prepared[start : start + batch_size]
-            vectors = embedder.embed_texts([c.enriched_text for c in batch])
-            total += self.upsert_chunks(chunks=batch, embeddings=vectors)
-        return total
+            upsert_prepared: list[PreparedChunk] = []
+            upsert_vectors: list[list[float]] = []
+            backfill_dirty = False
+            for idx, (prep, stored_vec, _need) in enumerate(batch):
+                if prep.chunk_id not in still_valid_ids:
+                    continue
+                vec = new_vectors_by_idx.get(idx) or stored_vec
+                if not vec:
+                    continue
+                if idx in new_vectors_by_idx:
+                    fresh_row = db.scalar(
+                        select(DocumentChunk).where(DocumentChunk.chunk_id == prep.chunk_id)
+                    )
+                    if fresh_row is not None:
+                        fresh_row.embedding_json = vec
+                        fresh_row.embedding_model = active_model
+                        fresh_row.embedding_dim = len(vec)
+                        backfill_dirty = True
+                        reembedded_total += 1
+                upsert_prepared.append(prep)
+                upsert_vectors.append(vec)
+
+            if backfill_dirty:
+                db.commit()
+            if upsert_prepared:
+                restored_total += self.upsert_chunks(
+                    chunks=upsert_prepared,
+                    embeddings=upsert_vectors,
+                )
+
+        return {
+            "restored": restored_total,
+            "reembedded": reembedded_total,
+            "pruned": len(stale_ids),
+        }
 
     def query_chunks(
         self,

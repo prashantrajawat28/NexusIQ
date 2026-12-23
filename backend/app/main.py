@@ -36,20 +36,23 @@ _LOGGER = logging.getLogger(__name__)
 
 
 def _rehydrate_vectors_in_background(cfg: Settings) -> None:
-    """Restore ChromaDB vectors from Supabase PostgreSQL if ephemeral disk reset."""
+    """Sync ChromaDB vectors against Supabase PostgreSQL (restores missing & prunes stale IDs)."""
     try:
         from app.db.session import get_session_factory
         from app.services.embeddings import get_embedder
         from app.services.vector_store import get_vector_store
 
         store = get_vector_store()
-        if store.count() > 0:
-            return
         factory = get_session_factory()
         with factory() as db:
-            restored = store.rehydrate_from_db(db=db, embedder=get_embedder(cfg))
-            if restored:
-                _LOGGER.info("Rehydrated %d document chunks from PostgreSQL into ChromaDB.", restored)
+            stats = store.rehydrate_from_db(db=db, embedder=get_embedder(cfg))
+            if stats["restored"] or stats["pruned"]:
+                _LOGGER.info(
+                    "Vector store sync complete: restored=%d reembedded=%d pruned=%d",
+                    stats["restored"],
+                    stats["reembedded"],
+                    stats["pruned"],
+                )
     except (OSError, RuntimeError, ValueError) as exc:  # pragma: no cover - defensive startup hook
         _LOGGER.warning("Vector store startup rehydration skipped: %s", exc)
 
