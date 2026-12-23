@@ -134,8 +134,15 @@ def test_self_deactivation_and_last_active_admin_guards(
     assert create_second.status_code == 201
     second_id = create_second.json()["id"]
 
-    # Second admin can now deactivate the first admin
-    admin2_h = _bearer(client, "admin2@globex.test")
+    # Second admin rotates their temporary password on first login, then deactivates the first admin
+    admin2_temp_h = _bearer(client, "admin2@globex.test")
+    rot = client.post(
+        "/auth/change-password",
+        headers=admin2_temp_h,
+        json={"current_password": "StrongPass!123", "new_password": "Admin2NewPass!456"},
+    )
+    assert rot.status_code == 200
+    admin2_h = {"Authorization": f"Bearer {rot.json()['access_token']}"}
     deact_first = client.delete(f"/users/{globex_admin.id}", headers=admin2_h)
     assert deact_first.status_code == 200
     assert deact_first.json()["is_active"] is False

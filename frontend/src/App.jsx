@@ -9,6 +9,7 @@ import DataSourcesPage from './pages/DataSourcesPage';
 import WidgetStudioPage from './pages/WidgetStudioPage';
 import EvaluationsPage from './pages/EvaluationsPage';
 import GovernancePage from './pages/GovernancePage';
+import ForcePasswordChange from './components/ForcePasswordChange';
 
 export default function App() {
   const [user, setUser] = useState(null);
@@ -58,6 +59,16 @@ export default function App() {
     return <LoginPage onAuthenticated={handleAuthenticated} />;
   }
 
+  if (user.must_change_password && !demo) {
+    return (
+      <ForcePasswordChange
+        user={user}
+        onComplete={(updatedUser) => setUser(updatedUser)}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
   return (
     <AppLayout
       user={user}
@@ -73,7 +84,7 @@ export default function App() {
       {activeScreen === 'sources' && <DataSourcesPage />}
       {activeScreen === 'widget' && <WidgetStudioPage user={user} />}
       {activeScreen === 'evaluations' && <EvaluationsPage />}
-      {activeScreen === 'governance' && <GovernancePage />}
+      {activeScreen === 'governance' && <GovernancePage user={user} />}
     </AppLayout>
   );
 }

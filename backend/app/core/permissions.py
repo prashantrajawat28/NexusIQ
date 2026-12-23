@@ -129,6 +129,11 @@ def require_permission(permission: str) -> Callable[..., User]:
     """FastAPI dependency factory enforcing a single RBAC permission key."""
 
     def _guard(current_user: User = Depends(get_current_user)) -> User:
+        if current_user.must_change_password:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Password change required before accessing the workspace.",
+            )
         if not has_permission(current_user.role, permission):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

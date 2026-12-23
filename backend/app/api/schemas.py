@@ -54,6 +54,7 @@ class UserPublic(BaseModel):
     full_name: str
     role: Role
     is_active: bool
+    must_change_password: bool = False
     created_at: datetime
     updated_at: datetime
 

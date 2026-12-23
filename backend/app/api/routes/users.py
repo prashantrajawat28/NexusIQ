@@ -107,6 +107,7 @@ def create_user(
         email=normalized_email,
         full_name=payload.full_name.strip(),
         password_hash=hash_password(payload.password),
+        must_change_password=True,
         role=payload.role,
         is_active=True,
     )

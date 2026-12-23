@@ -678,12 +678,14 @@ export async function getGovernanceData() {
   if (demoMode) {
     return {
       companies: DEMO_STORE.companies,
+      users: [DEMO_STORE.user],
       apiKeys: DEMO_STORE.apiKeys,
       auditLogs: DEMO_STORE.auditLogs,
     };
   }
-  const [companiesRes, keysRes, auditRes] = await Promise.allSettled([
+  const [companiesRes, usersRes, keysRes, auditRes] = await Promise.allSettled([
     apiRequest('/companies'),
+    apiRequest('/users'),
     apiRequest('/api-keys'),
     apiRequest('/audit'),
   ]);
@@ -693,6 +695,12 @@ export async function getGovernanceData() {
         ? Array.isArray(companiesRes.value)
           ? companiesRes.value
           : companiesRes.value.items || []
+        : [],
+    users:
+      usersRes.status === 'fulfilled'
+        ? Array.isArray(usersRes.value)
+          ? usersRes.value
+          : usersRes.value.items || []
         : [],
     apiKeys:
       keysRes.status === 'fulfilled'
@@ -707,6 +715,45 @@ export async function getGovernanceData() {
           : auditRes.value.items || []
         : [],
   };
+}
+
+export async function createTeamUser({ fullName, email, password, role }) {
+  return apiRequest('/users', {
+    method: 'POST',
+    body: {
+      full_name: fullName,
+      email,
+      password,
+      role,
+    },
+  });
+}
+
+export async function updateTeamUser(userId, payload) {
+  return apiRequest(`/users/${userId}`, {
+    method: 'PATCH',
+    body: payload,
+  });
+}
+
+export async function deactivateTeamUser(userId) {
+  return apiRequest(`/users/${userId}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function changePassword(currentPassword, newPassword) {
+  const data = await apiRequest('/auth/change-password', {
+    method: 'POST',
+    body: {
+      current_password: currentPassword,
+      new_password: newPassword,
+    },
+  });
+  if (data?.access_token) {
+    setAccessToken(data.access_token);
+  }
+  return data;
 }
 
 export async function createApiKey(label, rateLimit = 120) {
