@@ -76,7 +76,7 @@
   :host([data-pos=left]) .launch,:host([data-pos=left]) .panel{right:auto;left:20px}
   :host([preview]) .launch,:host([preview]) .panel,:host([inline-preview="true"]) .launch,:host([inline-preview="true"]) .panel{position:absolute}
   button{cursor:pointer;border:0;background:none;color:inherit}
-  button:focus-visible,textarea:focus-visible,a:focus-visible{outline:2px solid var(--p);outline-offset:2px}
+  button:focus-visible,a:focus-visible{outline:2px solid var(--p);outline-offset:2px}
   .launch{bottom:20px;width:58px;height:58px;border-radius:50%;background:var(--p);color:var(--on);display:grid;place-items:center;box-shadow:0 10px 30px #0004;transition:transform .2s}
   .launch:hover{transform:scale(1.06)}
   .panel{bottom:90px;width:384px;max-width:calc(100% - 24px);height:min(580px,calc(100dvh - 110px));display:flex;flex-direction:column;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:20px;overflow:hidden;box-shadow:0 24px 60px #0004;opacity:0;visibility:hidden;transform:translateY(12px) scale(.97);transform-origin:bottom right;transition:.22s ease}
@@ -103,9 +103,10 @@
   .typing i{display:inline-block;width:6px;height:6px;margin:0 2px;border-radius:50%;background:var(--muted);animation:b 1s infinite}
   .typing i:nth-child(2){animation-delay:.15s}.typing i:nth-child(3){animation-delay:.3s}
   @keyframes b{40%{transform:translateY(-4px)}}
-  form{display:flex;align-items:flex-end;gap:8px;margin:12px;padding:5px 5px 5px 14px;border:1px solid var(--line);border-radius:16px}
-  form:focus-within{border-color:var(--p)}
-  textarea{flex:1;resize:none;border:0;background:none;color:var(--fg);font-size:14px;line-height:20px;padding:9px 0;max-height:100px;outline:0}
+  form{display:flex;align-items:flex-end;gap:8px;margin:12px;padding:5px 5px 5px 14px;border:1px solid var(--line);border-radius:16px;transition:border-color .15s,box-shadow .15s}
+  form:focus-within{border-color:var(--p);box-shadow:0 0 0 3px color-mix(in srgb,var(--p) 16%,transparent)}
+  textarea{flex:1;resize:none;border:0;background:none;color:var(--fg);font-size:14px;line-height:20px;padding:9px 0;max-height:100px;outline:none}
+  textarea:focus,textarea:focus-visible{outline:none}
   .send{width:38px;height:38px;border-radius:11px;background:var(--p);color:var(--on);font-size:18px;flex-shrink:0}.send:disabled{opacity:.4}
   .orb{display:block;position:relative;width:100%;height:100%;border-radius:50%;overflow:hidden;background:#0b1026;isolation:isolate}
   .orb::before{content:"";position:absolute;inset:-20%;background:conic-gradient(var(--p),#22d3ee,#a855f7,#ec4899,var(--p));filter:blur(6px);animation:spin 6s linear infinite}

@@ -95,7 +95,7 @@ def serve_widget_js() -> FileResponse:
     return FileResponse(
         path=_WIDGET_JS_PATH,
         media_type="application/javascript",
-        headers={"Cache-Control": "no-cache"},
+        headers={"Cache-Control": "no-cache", "X-Widget-Version": "2.2.1"},
     )
 
 
