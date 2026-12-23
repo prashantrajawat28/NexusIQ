@@ -14,18 +14,25 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.schemas import ChatResponse, ExternalChatRequest, ExternalConfigResponse
+from app.api.schemas import (
+    ChatResponse,
+    ExternalChatRequest,
+    ExternalConfigResponse,
+    WidgetConfigUpdateRequest,
+)
 from app.core.config import get_settings
+from app.core.permissions import require_manage_api_keys
 from app.core.security import hash_token
 from app.db.base import utc_now
 from app.db.session import get_db
-from app.db.tables import ApiKey, ChatMessage, Company
+from app.db.tables import ApiKey, ChatMessage, Company, User
 from app.graph.multi_agent_graph import run_multi_agent_turn
+from app.services.audit import extract_client_ip, record_audit_event
 from app.services.vector_store import get_vector_store
 
 router = APIRouter(prefix="/external", tags=["external"])
@@ -105,6 +112,71 @@ def get_external_config(
         branding=dict(cfg.get("branding") or {}) if isinstance(cfg, dict) else {},
         behavior=dict(cfg.get("behavior") or {}) if isinstance(cfg, dict) else {},
         agent_scope=dict(cfg.get("agent_scope") or {}) if isinstance(cfg, dict) else {},
+    )
+
+
+@router.get("/widget-config", response_model=ExternalConfigResponse)
+def get_admin_widget_config(
+    current_user: User = Depends(require_manage_api_keys),
+    db: Session = Depends(get_db),
+) -> ExternalConfigResponse:
+    """Return the tenant's saved Widget Studio configuration for the Admin Control Plane."""
+    company = db.scalar(select(Company).where(Company.company_id == current_user.company_id))
+    if company is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found.")
+    cfg = company.config or {}
+    return ExternalConfigResponse(
+        company_id=company.company_id,
+        company_name=company.name,
+        branding=dict(cfg.get("branding") or {}) if isinstance(cfg, dict) else {},
+        behavior=dict(cfg.get("behavior") or {}) if isinstance(cfg, dict) else {},
+        agent_scope=dict(cfg.get("agent_scope") or {}) if isinstance(cfg, dict) else {},
+    )
+
+
+@router.put("/widget-config", response_model=ExternalConfigResponse)
+def update_admin_widget_config(
+    payload: WidgetConfigUpdateRequest,
+    request: Request,
+    current_user: User = Depends(require_manage_api_keys),
+    db: Session = Depends(get_db),
+) -> ExternalConfigResponse:
+    """Save Widget Studio branding, behavior, and agent scopes to PostgreSQL (`companies.config`)."""
+    company = db.scalar(select(Company).where(Company.company_id == current_user.company_id))
+    if company is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found.")
+
+    existing = dict(company.config or {}) if isinstance(company.config, dict) else {}
+    existing["branding"] = dict(payload.branding or {})
+    existing["behavior"] = dict(payload.behavior or {})
+    if payload.agent_scope:
+        existing["agent_scope"] = dict(payload.agent_scope)
+    company.config = existing
+
+    record_audit_event(
+        db,
+        company_id=current_user.company_id,
+        action="widget.config.updated",
+        resource_type="company",
+        resource_id=company.company_id,
+        actor=current_user,
+        details={
+            "bot_name": existing["branding"].get("bot_name"),
+            "theme": existing["branding"].get("theme"),
+            "launcher_icon": existing["branding"].get("launcher_icon"),
+            "position": existing["branding"].get("position"),
+        },
+        ip_address=extract_client_ip(request),
+    )
+    db.commit()
+    db.refresh(company)
+
+    return ExternalConfigResponse(
+        company_id=company.company_id,
+        company_name=company.name,
+        branding=dict(existing.get("branding") or {}),
+        behavior=dict(existing.get("behavior") or {}),
+        agent_scope=dict(existing.get("agent_scope") or {}),
     )
 
 

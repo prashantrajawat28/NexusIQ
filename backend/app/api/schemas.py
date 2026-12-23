@@ -432,6 +432,12 @@ class ExternalConfigResponse(BaseModel):
     agent_scope: dict[str, Any] = Field(default_factory=dict)
 
 
+class WidgetConfigUpdateRequest(BaseModel):
+    branding: dict[str, Any] = Field(default_factory=dict)
+    behavior: dict[str, Any] = Field(default_factory=dict)
+    agent_scope: dict[str, Any] = Field(default_factory=dict)
+
+
 class ExternalChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=10000)
     session_id: str | None = Field(default=None, max_length=64)

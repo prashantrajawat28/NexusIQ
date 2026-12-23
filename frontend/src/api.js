@@ -1022,3 +1022,44 @@ export async function streamChat({ question, sessionId, onEvent, signal, retryOn
     }
   }
 }
+
+// ---------------------------------------------------------------------------
+// Widget Studio Remote Configuration API
+// ---------------------------------------------------------------------------
+export async function getWidgetConfig() {
+  if (demoMode) {
+    return {
+      company_id: DEMO_STORE.user.company_id,
+      company_name: 'NexusIQ Demo',
+      branding: {
+        bot_name: 'NexusIQ Assistant',
+        primary_color: '#2563EB',
+        theme: 'light',
+        position: 'right',
+        launcher_icon: 'orb',
+        avatar_url: '',
+      },
+      behavior: {
+        welcome_message: 'Hi! Ask me anything about our documents, policies, or support.',
+        starter_questions: ['How many sick leaves are allowed?', 'What is the refund policy?'],
+        auto_open: false,
+      },
+      agent_scope: { allowed_routes: ['conversation', 'documents'] },
+    };
+  }
+  return apiRequest('/external/widget-config');
+}
+
+export async function saveWidgetConfig(payload) {
+  if (demoMode) {
+    return {
+      company_id: DEMO_STORE.user.company_id,
+      company_name: 'NexusIQ Demo',
+      ...payload,
+    };
+  }
+  return apiRequest('/external/widget-config', {
+    method: 'PUT',
+    body: payload,
+  });
+}

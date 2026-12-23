@@ -1,487 +1,378 @@
 /**
- * NexusIQ Embeddable Shadow DOM Widget (v2.1)
+ * NexusIQ Embeddable Shadow DOM Widget (v2.2)
  *
- * Mounts `<nexusiq-widget>` inside an open Shadow Root so host website styles
- * never distort the widget and widget styles never leak onto the host DOM.
- * - Enforces >= 44px x 44px interactive tap targets
- * - Supports `prefers-reduced-motion`
- * - Connects to `POST /external/chat/stream` with `X-API-Key` (or local demo preview)
+ * - Isolated Shadow Root (`:host { all: initial }`) — zero CSS leaks in or out
+ * - Animated conic-gradient AI Orb + SVG launcher icons + custom avatar URL
+ * - Automatic WCAG contrast text (`--on`), Light/Dark/Auto theme, Left/Right corner
+ * - Remote config via `GET /external/config` (with `localStorage` stale-while-revalidate)
+ * - SSE streaming via `POST /external/chat/stream` (`X-API-Key`, public-docs only)
+ * - Live preview API: `el.setConfig({ branding, behavior })` for Widget Studio
  */
-
-(function () {
+(() => {
   if (typeof window === 'undefined' || !window.customElements) return;
-  if (window.customElements.get('nexusiq-widget')) return;
+  if (customElements.get('nexusiq-widget')) return;
+
+  const ICONS = {
+    chat: '<path d="M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5Z"/>',
+    sparkle: '<path d="M12 3l2 7 7 2-7 2-2 7-2-7-7-2 7-2Z"/>',
+    help: '<path d="M9 9a3 3 0 1 1 4 3c-1 .5-1 1-1 2M12 18h.01"/><circle cx="12" cy="12" r="10"/>',
+  };
+  const ORB = '<span class="orb" aria-hidden="true"></span>';
+  const svg = (p) =>
+    `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+
+  const esc = (s) =>
+    String(s).replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    }[c]));
+
+  // Escape first, then format: model output can never inject HTML.
+  function markdown(src) {
+    const inline = (s) =>
+      s
+        .replace(/`([^`]+)`/g, '<code>$1</code>')
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        .replace(
+          /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+          '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
+        );
+    return esc(src)
+      .split(/```/)
+      .map((part, i) => {
+        if (i % 2) return `<pre><code>${part.replace(/^\w*\n/, '')}</code></pre>`;
+        return part
+          .split(/\n{2,}/)
+          .filter((b) => b.trim())
+          .map((block) => {
+            const lines = block.trim().split('\n');
+            for (const [tag, re] of [
+              ['ul', /^\s*[-*•]\s+/],
+              ['ol', /^\s*\d+\.\s+/],
+            ]) {
+              if (lines.every((l) => re.test(l))) {
+                return `<${tag}>${lines
+                  .map((l) => `<li>${inline(l.replace(re, ''))}</li>`)
+                  .join('')}</${tag}>`;
+              }
+            }
+            return `<p>${lines
+              .map((l) => inline(l.replace(/^#+\s*/, '')))
+              .join('<br>')}</p>`;
+          })
+          .join('');
+      })
+      .join('');
+  }
+
+  const CSS = `
+  :host{all:initial;--bg:#fff;--soft:#f3f4f6;--fg:#111827;--muted:#5b6472;--line:#e5e7eb;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
+  :host([data-theme=dark]){--bg:#111318;--soft:#1d2028;--fg:#f3f4f6;--muted:#a3a9b6;--line:#2b2f39}
+  *{box-sizing:border-box;margin:0;padding:0;font-family:inherit}
+  .launch,.panel{position:fixed;right:20px;z-index:2147483000}
+  :host([data-pos=left]) .launch,:host([data-pos=left]) .panel{right:auto;left:20px}
+  :host([preview]) .launch,:host([preview]) .panel,:host([inline-preview="true"]) .launch,:host([inline-preview="true"]) .panel{position:absolute}
+  button{cursor:pointer;border:0;background:none;color:inherit}
+  button:focus-visible,textarea:focus-visible,a:focus-visible{outline:2px solid var(--p);outline-offset:2px}
+  .launch{bottom:20px;width:58px;height:58px;border-radius:50%;background:var(--p);color:var(--on);display:grid;place-items:center;box-shadow:0 10px 30px #0004;transition:transform .2s}
+  .launch:hover{transform:scale(1.06)}
+  .panel{bottom:90px;width:384px;max-width:calc(100% - 24px);height:min(580px,calc(100dvh - 110px));display:flex;flex-direction:column;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:20px;overflow:hidden;box-shadow:0 24px 60px #0004;opacity:0;visibility:hidden;transform:translateY(12px) scale(.97);transform-origin:bottom right;transition:.22s ease}
+  :host([preview]) .panel,:host([inline-preview="true"]) .panel{height:min(480px,calc(100% - 104px))}
+  :host([data-pos=left]) .panel{transform-origin:bottom left}
+  .panel.open{opacity:1;visibility:visible;transform:none}
+  header{display:flex;align-items:center;gap:12px;padding:14px 14px 14px 16px;border-bottom:1px solid var(--line)}
+  .av{width:40px;height:40px;border-radius:12px;background:var(--p);color:var(--on);display:grid;place-items:center;overflow:hidden;flex-shrink:0}
+  .av img{width:100%;height:100%;object-fit:cover}
+  .name{font-size:15px;font-weight:650}.status{font-size:12px;color:var(--muted)}
+  .status::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:#10b981;margin-right:6px}
+  .close{margin-left:auto;width:40px;height:40px;border-radius:10px;font-size:22px}.close:hover{background:var(--soft)}
+  .log{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:10px;font-size:14px;line-height:1.55;overscroll-behavior:contain}
+  .msg{max-width:86%;padding:10px 14px;border-radius:16px;overflow-wrap:anywhere}
+  .bot{align-self:flex-start;background:var(--soft);border-bottom-left-radius:4px}
+  .user{align-self:flex-end;background:var(--p);color:var(--on);border-bottom-right-radius:4px;white-space:pre-wrap}
+  .msg p+p,.msg ul,.msg ol,.msg pre{margin-top:8px}.msg ul,.msg ol{padding-left:18px}
+  .msg code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;background:rgba(127,127,127,.14);padding:1px 5px;border-radius:5px}
+  .msg pre{overflow-x:auto;background:#0b0d12;color:#f3f4f6;padding:10px;border-radius:8px;font-size:12px}
+  .msg pre code{background:none;padding:0}
+  .msg a{color:inherit;text-decoration:underline}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:auto;padding-top:4px}
+  .chips button{border:1px solid var(--line);border-radius:18px;padding:7px 13px;font-size:13px;text-align:left;background:var(--bg);color:var(--fg);transition:background .15s}.chips button:hover{background:var(--soft)}
+  .typing i{display:inline-block;width:6px;height:6px;margin:0 2px;border-radius:50%;background:var(--muted);animation:b 1s infinite}
+  .typing i:nth-child(2){animation-delay:.15s}.typing i:nth-child(3){animation-delay:.3s}
+  @keyframes b{40%{transform:translateY(-4px)}}
+  form{display:flex;align-items:flex-end;gap:8px;margin:12px;padding:5px 5px 5px 14px;border:1px solid var(--line);border-radius:16px}
+  form:focus-within{border-color:var(--p)}
+  textarea{flex:1;resize:none;border:0;background:none;color:var(--fg);font-size:14px;line-height:20px;padding:9px 0;max-height:100px;outline:0}
+  .send{width:38px;height:38px;border-radius:11px;background:var(--p);color:var(--on);font-size:18px;flex-shrink:0}.send:disabled{opacity:.4}
+  .orb{display:block;position:relative;width:100%;height:100%;border-radius:50%;overflow:hidden;background:#0b1026;isolation:isolate}
+  .orb::before{content:"";position:absolute;inset:-20%;background:conic-gradient(var(--p),#22d3ee,#a855f7,#ec4899,var(--p));filter:blur(6px);animation:spin 6s linear infinite}
+  .orb::after{content:"";position:absolute;inset:0;border-radius:50%;background:radial-gradient(circle at 35% 30%,#fffd,#fff0 38%);box-shadow:inset 0 0 12px #fff8}
+  .thinking .orb::before{animation-duration:1.2s}
+  .launch.has-orb{background:#0b1026;box-shadow:0 0 0 1px #fff3,0 8px 32px #6366f199}
+  .av:has(.orb){border-radius:50%}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  @media(max-width:480px){
+    :host(:not([preview]):not([inline-preview="true"])) .panel{inset:0;width:100%;max-width:100%;height:100dvh;border:0;border-radius:0}
+    textarea{font-size:16px}
+  }
+  @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}`;
 
   class NexusIQWidget extends HTMLElement {
-    static get observedAttributes() {
-      return [
-        'data-key',
-        'api-base',
-        'bot-name',
-        'welcome-message',
-        'primary-color',
-        'avatar-url',
-        'default-open',
-        'demo-mode',
-        'inline-preview',
-      ];
-    }
-
-    constructor() {
-      super();
-      this.attachShadow({ mode: 'open' });
-      this._open = null;
-      this._messages = [];
-      this._streaming = false;
-      this._sessionId = 'ext_' + Math.random().toString(36).slice(2, 10);
-    }
-
     connectedCallback() {
-      if (this._open === null) {
-        const inlinePreview = this.getAttribute('inline-preview') === 'true';
-        const defaultOpen = this.getAttribute('default-open') === 'true';
-        this._open = inlinePreview || defaultOpen;
+      if (this.shadowRoot) return;
+      this.attachShadow({ mode: 'open' });
+      this.preview = this.hasAttribute('preview') || this.getAttribute('inline-preview') === 'true';
+      this.demoMode = this.getAttribute('demo-mode') === 'true';
+      this.key = this.getAttribute('data-key') || '';
+      this.api = (this.getAttribute('api-base') || '').replace(/\/$/, '');
+      this.sessionId = 'ext_' + Math.random().toString(36).slice(2, 10);
+      this.cacheKey = 'nexusiq:' + this.key.slice(-8);
+
+      if (this.preview) return this.setConfig(this.pending || {});
+
+      let cached;
+      try {
+        cached = JSON.parse(localStorage.getItem(this.cacheKey));
+      } catch {}
+      this.render(cached || {});
+      this.load(cached);
+    }
+
+    async load(cached) {
+      if (!this.api || !this.key) return;
+      let remote = cached || {};
+      try {
+        const opts = { headers: { 'X-API-Key': this.key } };
+        if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) {
+          opts.signal = AbortSignal.timeout(cached ? 60000 : 4000);
+        }
+        const r = await fetch(this.api + '/external/config', opts);
+        if (r.ok) {
+          const { branding = {}, behavior = {} } = await r.json();
+          remote = { branding, behavior };
+          try {
+            localStorage.setItem(this.cacheKey, JSON.stringify(remote));
+          } catch {}
+        }
+      } catch {}
+
+      // Don't redraw under someone who is already chatting.
+      if (!this.used && (!cached || JSON.stringify(cached) !== JSON.stringify(remote))) {
+        this.render(remote);
       }
-      this._ensureWelcome();
-      this.render();
+
+      const seen = this.cacheKey + ':opened';
+      try {
+        if (remote.behavior?.auto_open && window.innerWidth > 480 && !sessionStorage.getItem(seen)) {
+          sessionStorage.setItem(seen, '1');
+          setTimeout(() => this.toggle(true, false), 1500);
+        }
+      } catch {}
     }
 
-    attributeChangedCallback() {
-      this._ensureWelcome();
-      this.render();
+    // Public: Widget Studio calls this for live preview.
+    setConfig(cfg) {
+      this.pending = cfg;
+      if (this.shadowRoot) this.render(cfg);
     }
 
-    _ensureWelcome() {
-      const welcome =
-        this.getAttribute('welcome-message') ||
-        'Ask about enterprise SLAs, pricing tiers, or live order status.';
-      if (this._messages.length === 0) {
-        this._messages.push({ role: 'assistant', text: welcome });
-      } else if (this._messages[0] && this._messages[0].role === 'assistant') {
-        this._messages[0].text = welcome;
-      }
+    // Precedence: remote config > HTML attribute > default
+    settings({ branding: b = {}, behavior: h = {} }) {
+      const attr = (n) => this.getAttribute(n);
+      const color =
+        [b.primary_color, attr('primary-color')].find((c) => /^#[0-9a-f]{6}$/i.test(c || '')) ||
+        '#2563EB';
+      return {
+        color,
+        theme: b.theme || 'light',
+        position: b.position || 'right',
+        icon: ICONS[b.launcher_icon] ? svg(ICONS[b.launcher_icon]) : ORB,
+        avatar: /^https?:\/\//.test(b.avatar_url || '') ? b.avatar_url : '',
+        name: b.bot_name || attr('bot-name') || 'NexusIQ Assistant',
+        welcome: h.welcome_message || attr('welcome-message') || 'Hi! How can I help you today?',
+        starters: (Array.isArray(h.starter_questions) ? h.starter_questions : [])
+          .map((q) => String(q || '').trim())
+          .filter(Boolean)
+          .slice(0, 4),
+      };
     }
 
-    async _sendMessage(text) {
-      const trimmed = (text || '').trim();
-      if (!trimmed || this._streaming) return;
+    render(cfg) {
+      const s = (this.s = this.settings(cfg));
+      const wasOpen = this.preview || Boolean(this.shadowRoot.querySelector('.panel.open'));
+      const [r, g, b] = [1, 3, 5]
+        .map((i) => parseInt(s.color.slice(i, i + 2), 16) / 255)
+        .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+      this.style.setProperty('--p', s.color);
+      this.style.setProperty('--on', 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? '#000' : '#fff');
 
-      this._messages.push({ role: 'user', text: trimmed });
-      const assistantIdx = this._messages.length;
-      this._messages.push({ role: 'assistant', text: '' });
-      this._streaming = true;
-      this.render();
+      const dark =
+        s.theme === 'dark' ||
+        (s.theme === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      this.dataset.theme = dark ? 'dark' : 'light';
+      this.dataset.pos = s.position;
 
-      const isDemo = this.getAttribute('demo-mode') === 'true';
-      const apiBase = this.getAttribute('api-base') || '/api';
-      const apiKey = this.getAttribute('data-key') || '';
+      this.shadowRoot.innerHTML = `<style>${CSS}</style>
+        <section class="panel" role="dialog" aria-label="${esc(s.name)}">
+          <header>
+            <div class="av">${s.avatar ? `<img src="${esc(s.avatar)}" alt="">` : ORB}</div>
+            <div>
+              <div class="name">${esc(s.name)}</div>
+              <div class="status">Online · Powered by NexusIQ</div>
+            </div>
+            <button type="button" class="close" aria-label="Close chat">×</button>
+          </header>
+          <div class="log" aria-live="polite">
+            <div class="msg bot">${markdown(s.welcome)}</div>
+            <div class="chips"></div>
+          </div>
+          <form>
+            <textarea rows="1" maxlength="2000" placeholder="Ask a question..." aria-label="Your question"></textarea>
+            <button type="submit" class="send" aria-label="Send">↑</button>
+          </form>
+        </section>
+        <button type="button" class="launch ${s.icon === ORB ? 'has-orb' : ''}" aria-label="Open chat" aria-expanded="false">${s.icon}</button>`;
+
+      const $ = (q) => this.shadowRoot.querySelector(q);
+      this.$ = $;
+
+      s.starters.forEach((q) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = q;
+        btn.onclick = () => this.send(q);
+        $('.chips').append(btn);
+      });
+
+      $('.launch').onclick = () => this.toggle(!$('.panel').classList.contains('open'));
+      $('.close').onclick = () => this.toggle(false);
+      $('.panel').onkeydown = (e) => {
+        if (e.key === 'Escape') this.toggle(false);
+      };
+
+      const input = $('textarea');
+      input.oninput = () => {
+        input.style.height = 'auto';
+        input.style.height = input.scrollHeight + 'px';
+      };
+      input.onkeydown = (e) => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          $('form').requestSubmit();
+        }
+      };
+      $('form').onsubmit = (e) => {
+        e.preventDefault();
+        this.send(input.value);
+      };
+
+      if (wasOpen) this.toggle(true, false);
+    }
+
+    toggle(open, focus = true) {
+      this.$('.panel').classList.toggle('open', open);
+      this.$('.launch').setAttribute('aria-expanded', String(open));
+      if (focus) setTimeout(() => this.$(open ? 'textarea' : '.launch')?.focus(), 50);
+    }
+
+    add(cls, html) {
+      const el = document.createElement('div');
+      el.className = 'msg ' + cls;
+      el.innerHTML = html;
+      this.$('.log').append(el);
+      this.$('.log').scrollTop = this.$('.log').scrollHeight;
+      return el;
+    }
+
+    async send(text) {
+      text = text.trim();
+      if (!text || this.busy) return;
+      this.busy = this.used = true;
+      this.$('.panel').classList.add('thinking');
+      this.$('.send').disabled = true;
+      this.$('.chips')?.remove();
+      this.$('textarea').value = '';
+      this.$('textarea').style.height = 'auto';
+      this.add('user', esc(text));
+      const bubble = this.add(
+        'bot',
+        '<span class="typing" aria-label="Typing"><i></i><i></i><i></i></span>'
+      );
+      const log = this.$('.log');
+      let answer = '';
 
       try {
-        if (isDemo) {
+        if (this.preview || this.demoMode) {
           const reply =
-            'Verified via NexusIQ Shadow DOM Widget (allow_memory_write=false): Enterprise SLA guarantees 99.99% uptime with 15-minute P1 response. Source: Q3_2026_Vendor_SLA_Master.pdf (p.3).';
-          for (const chunk of reply.split(' ')) {
-            this._messages[assistantIdx].text +=
-              (this._messages[assistantIdx].text ? ' ' : '') + chunk;
-            this.render();
-            await new Promise((r) => setTimeout(r, 24));
+            '**Live Preview Reply:** Your widget is styled and ready! Once you click **Save to Live Websites**, visitors on your site will receive verified answers streamed from your public documents.';
+          for (const word of reply.split(' ')) {
+            answer += (answer ? ' ' : '') + word;
+            bubble.innerHTML = markdown(answer);
+            log.scrollTop = log.scrollHeight;
+            await new Promise((r) => setTimeout(r, 22));
           }
         } else {
-          const res = await fetch(`${apiBase}/external/chat/stream`, {
+          const res = await fetch(this.api + '/external/chat/stream', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               Accept: 'text/event-stream',
-              'X-API-Key': apiKey,
+              'X-API-Key': this.key,
             },
-            body: JSON.stringify({
-              message: trimmed,
-              session_id: this._sessionId,
-            }),
+            body: JSON.stringify({ message: text, session_id: this.sessionId }),
           });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          if (!res.ok) throw new Error(String(res.status));
           const reader = res.body.getReader();
           const decoder = new TextDecoder('utf-8');
-          let buffer = '';
-          while (true) {
+          let buf = '';
+          for (;;) {
             const { value, done } = await reader.read();
             if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const frames = buffer.split('\n\n');
-            buffer = frames.pop() || '';
-            for (const frame of frames) {
-              const dataLine = frame
-                .split('\n')
-                .find((l) => l.startsWith('data:'));
-              if (!dataLine) continue;
-              try {
-                const payload = JSON.parse(dataLine.slice(5).trim());
-                if (payload.text) {
-                  this._messages[assistantIdx].text += payload.text;
-                  this.render();
-                }
-              } catch {
-                // ignore malformed frame
-              }
+            buf += decoder.decode(value, { stream: true });
+            const events = buf.split(/\r?\n\r?\n/);
+            buf = events.pop() || '';
+            for (const ev of events) {
+              const data = ev
+                .split(/\r?\n/)
+                .filter((l) => l.startsWith('data:'))
+                .map((l) => l.slice(5).replace(/^ /, ''))
+                .join('\n');
+              const token = this.token(data);
+              if (!token) continue;
+              const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+              answer += token;
+              bubble.innerHTML = markdown(answer);
+              if (atBottom) log.scrollTop = log.scrollHeight;
             }
           }
+          if (!answer) throw new Error('empty');
         }
-      } catch (err) {
-        this._messages[assistantIdx].text =
-          'Unable to reach NexusIQ external stream endpoint. Verify X-API-Key and allowed origin.';
-      } finally {
-        this._streaming = false;
-        this.render();
+      } catch {
+        bubble.innerHTML = markdown(
+          (answer ? answer + '\n\n' : '') +
+            'The reply was interrupted. Please send your question again.'
+        );
       }
+
+      this.busy = false;
+      this.$('.panel').classList.remove('thinking');
+      this.$('.send').disabled = false;
     }
 
-    _formatMessage(raw) {
-      const escaped = String(raw || '...')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
-      const inline = (s) =>
-        s
-          .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-          .replace(/`([^`]+)`/g, '<code>$1</code>');
-
-      const lines = escaped.split(/\r?\n/);
-      const out = [];
-      let inList = false;
-      for (const line of lines) {
-        const bullet = line.match(/^\s*[-*•]\s+(.+)$/);
-        if (bullet) {
-          if (!inList) {
-            out.push('<ul>');
-            inList = true;
-          }
-          out.push(`<li>${inline(bullet[1])}</li>`);
-        } else {
-          if (inList) {
-            out.push('</ul>');
-            inList = false;
-          }
-          if (line.trim()) {
-            out.push(`<div>${inline(line)}</div>`);
-          }
-        }
-      }
-      if (inList) out.push('</ul>');
-      return out.join('') || '...';
-    }
-
-    render() {
-      const botName = this.getAttribute('bot-name') || 'NexusIQ Assistant';
-      const primary = this.getAttribute('primary-color') || '#2563EB';
-      const avatarUrl = (this.getAttribute('avatar-url') || '').trim();
-      const inlinePreview = this.getAttribute('inline-preview') === 'true';
-
-      const sparkIconSvg = `
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M12 2L14.6 9.4L22 12L14.6 14.6L12 22L9.4 14.6L2 12L9.4 9.4L12 2Z" fill="currentColor"/>
-        </svg>
-      `;
-      const launcherIconSvg = `
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M20 2H4C2.9 2 2 2.9 2 4V22L6 18H20C21.1 18 22 17.1 22 16V4C22 2.9 21.1 2 20 2Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
-          <path d="M12 6.5L13.2 9.8L16.5 11L13.2 12.2L12 15.5L10.8 12.2L7.5 11L10.8 9.8L12 6.5Z" fill="currentColor"/>
-        </svg>
-      `;
-      const safeAvatarUrl = /^https?:\/\//i.test(avatarUrl) ? avatarUrl.replace(/"/g, '&quot;') : '';
-      const avatarMarkup = safeAvatarUrl
-        ? `<img src="${safeAvatarUrl}" alt="${botName}" />`
-        : sparkIconSvg;
-
-      this.shadowRoot.innerHTML = `
-        <style>
-          :host {
-            --nx-primary: ${primary};
-            --nx-bg: #FFFFFF;
-            --nx-canvas: #F8FAFC;
-            --nx-border: #E2E8F0;
-            --nx-ink: #0F172A;
-            --nx-muted: #64748B;
-            font-family: Inter, system-ui, -apple-system, sans-serif;
-            display: block;
-            ${
-              inlinePreview
-                ? 'position: relative; width: 100%; max-width: 360px;'
-                : 'position: fixed; bottom: 20px; right: 20px; z-index: 2147483000;'
-            }
-          }
-          * { box-sizing: border-box; }
-          .panel {
-            width: 360px;
-            max-width: 100%;
-            border-radius: 8px;
-            border: 1px solid #CBD5E1;
-            background: var(--nx-bg);
-            box-shadow: 0 8px 24px -4px rgba(15, 23, 42, 0.12);
-            overflow: hidden;
-            display: flex;
-            flex-direction: column;
-          }
-          .header {
-            background: #0F172A;
-            color: #F8FAFC;
-            padding: 12px 14px;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            border-bottom: 1px solid #1E293B;
-          }
-          .brand {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-          }
-          .avatar {
-            position: relative;
-            width: 32px;
-            height: 32px;
-            border-radius: 8px;
-            background: var(--nx-primary);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            flex-shrink: 0;
-            color: #FFFFFF;
-            box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
-          }
-          .avatar img {
-            width: 100%;
-            height: 100%;
-            object-fit: cover;
-            border-radius: 8px;
-          }
-          .online-dot {
-            position: absolute;
-            right: -2px;
-            bottom: -2px;
-            width: 9px;
-            height: 9px;
-            border-radius: 9999px;
-            background: #10B981;
-            border: 2px solid #0F172A;
-          }
-          .title {
-            font-size: 14px;
-            font-weight: 600;
-          }
-          .badge {
-            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-            font-size: 11px;
-            color: #34D399;
-          }
-          .typing {
-            display: inline-flex;
-            align-items: center;
-            gap: 4px;
-            padding: 3px 2px;
-          }
-          .typing span {
-            width: 6px;
-            height: 6px;
-            border-radius: 9999px;
-            background: #94A3B8;
-            animation: nxBounce 1.2s infinite ease-in-out;
-          }
-          .typing span:nth-child(2) { animation-delay: 0.16s; }
-          .typing span:nth-child(3) { animation-delay: 0.32s; }
-          @keyframes nxBounce {
-            0%, 80%, 100% { transform: scale(0.7); opacity: 0.45; }
-            40% { transform: scale(1); opacity: 1; }
-          }
-          .toggle-btn {
-            min-width: 44px;
-            min-height: 44px;
-            border-radius: 6px;
-            border: 1px solid #334155;
-            background: #1E293B;
-            color: #F8FAFC;
-            font-size: 13px;
-            cursor: pointer;
-          }
-          .messages {
-            background: var(--nx-canvas);
-            padding: 12px;
-            height: 260px;
-            overflow-y: auto;
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-          }
-          .msg {
-            font-size: 13px;
-            line-height: 19px;
-            padding: 9px 11px;
-            border-radius: 6px;
-            max-width: 90%;
-            word-wrap: break-word;
-          }
-          .msg strong {
-            font-weight: 600;
-          }
-          .msg code {
-            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-            font-size: 12px;
-            background: #F1F5F9;
-            padding: 1px 4px;
-            border-radius: 4px;
-          }
-          .msg ul {
-            margin: 6px 0 0 0;
-            padding-left: 16px;
-          }
-          .msg li {
-            margin-bottom: 3px;
-          }
-          .msg.assistant {
-            background: #FFFFFF;
-            color: var(--nx-ink);
-            border: 1px solid var(--nx-border);
-            align-self: flex-start;
-          }
-          .msg.user {
-            background: var(--nx-primary);
-            color: #FFFFFF;
-            align-self: flex-end;
-          }
-          .composer {
-            display: flex;
-            gap: 6px;
-            padding: 10px;
-            border-top: 1px solid var(--nx-border);
-            background: #FFFFFF;
-          }
-          .composer input {
-            flex: 1;
-            min-height: 44px;
-            padding: 0 12px;
-            border-radius: 6px;
-            border: 1px solid #CBD5E1;
-            font-size: 13px;
-            color: var(--nx-ink);
-          }
-          .composer button {
-            min-width: 44px;
-            min-height: 44px;
-            padding: 0 14px;
-            border-radius: 6px;
-            border: none;
-            background: var(--nx-primary);
-            color: #FFFFFF;
-            font-size: 13px;
-            font-weight: 500;
-            cursor: pointer;
-          }
-          .launcher {
-            position: relative;
-            width: 56px;
-            height: 56px;
-            border-radius: 9999px;
-            border: 2px solid rgba(255, 255, 255, 0.2);
-            background: var(--nx-primary);
-            color: #FFFFFF;
-            cursor: pointer;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            box-shadow: 0 10px 28px -4px rgba(15, 23, 42, 0.28);
-            transition: transform 150ms ease, box-shadow 150ms ease;
-          }
-          .launcher:hover {
-            transform: translateY(-2px) scale(1.04);
-            box-shadow: 0 14px 32px -4px rgba(15, 23, 42, 0.34);
-          }
-          .launcher-dot {
-            position: absolute;
-            top: 2px;
-            right: 2px;
-            width: 12px;
-            height: 12px;
-            border-radius: 9999px;
-            background: #10B981;
-            border: 2px solid #FFFFFF;
-          }
-          @media (prefers-reduced-motion: reduce) {
-            *, *::before, *::after {
-              animation-duration: 0.01ms !important;
-              transition-duration: 0.01ms !important;
-            }
-          }
-        </style>
-        ${
-          this._open
-            ? `
-          <div class="panel" role="region" aria-label="${botName}">
-            <div class="header">
-              <div class="brand">
-                <div class="avatar">
-                  ${avatarMarkup}
-                  <span class="online-dot" aria-hidden="true"></span>
-                </div>
-                <div>
-                  <div class="title">${botName}</div>
-                  <div class="badge">Powered by NexusIQ · Verified Answers</div>
-                </div>
-              </div>
-              <button type="button" class="toggle-btn" id="nx-close" aria-label="Minimize widget">—</button>
-            </div>
-            <div class="messages" id="nx-messages">
-              ${this._messages
-                .map((m) => {
-                  if (m.role === 'assistant' && !m.text && this._streaming) {
-                    return `<div class="msg assistant" aria-label="Thinking"><span class="typing"><span></span><span></span><span></span></span></div>`;
-                  }
-                  return `<div class="msg ${m.role}">${this._formatMessage(m.text)}</div>`;
-                })
-                .join('')}
-            </div>
-            <form class="composer" id="nx-form">
-              <input id="nx-input" type="text" placeholder="Ask a question..." aria-label="Message input" />
-              <button type="submit" id="nx-send">Send</button>
-            </form>
-          </div>`
-            : `<button type="button" class="launcher" id="nx-open" aria-label="Open ${botName}" title="${botName}">${launcherIconSvg}<span class="launcher-dot" aria-hidden="true"></span></button>`
-        }
-      `;
-
-      const closeBtn = this.shadowRoot.getElementById('nx-close');
-      if (closeBtn) {
-        closeBtn.addEventListener('click', () => {
-          this._open = false;
-          this.render();
-        });
-      }
-
-      const openBtn = this.shadowRoot.getElementById('nx-open');
-      if (openBtn) {
-        openBtn.addEventListener('click', () => {
-          this._open = true;
-          this.render();
-        });
-      }
-
-      const form = this.shadowRoot.getElementById('nx-form');
-      if (form) {
-        form.addEventListener('submit', (e) => {
-          e.preventDefault();
-          const inputEl = this.shadowRoot.getElementById('nx-input');
-          if (inputEl && inputEl.value.trim()) {
-            const val = inputEl.value;
-            inputEl.value = '';
-            this._sendMessage(val);
-          }
-        });
-      }
-
-      const msgsEl = this.shadowRoot.getElementById('nx-messages');
-      if (msgsEl) {
-        msgsEl.scrollTop = msgsEl.scrollHeight;
+    token(data) {
+      if (!data || data === '[DONE]') return '';
+      try {
+        const j = JSON.parse(data);
+        if (typeof j !== 'object' || j === null) return String(j);
+        return j.text ?? j.token ?? j.delta ?? (j.type === 'token' ? j.content : '') ?? '';
+      } catch {
+        return data;
       }
     }
   }
 
-  window.customElements.define('nexusiq-widget', NexusIQWidget);
+  customElements.define('nexusiq-widget', NexusIQWidget);
 })();
